@@ -1,0 +1,2319 @@
+<!DOCTYPE html>
+<html lang="en" class="dark"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HAN DĪD Visuals — Project Asset Database &amp; Vault</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Montserrat, Inter, JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Montserrat:wght@500;600;700;800&amp;display=swap" rel="stylesheet">
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" crossorigin="anonymous"></script>
+  <!-- JSZip for GitHub Pages Bundle Download -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            matte: '#0a0a0a',
+            panel: '#141414',
+            elevated: '#1b1b1b',
+            line: '#262626',
+            ivory: '#f5f0e6',
+            gold: '#c9a96e',
+            goldHover: '#d8ba82',
+            muted: '#8f8a80'
+          },
+          fontFamily: {
+            display: ['Montserrat', 'sans-serif'],
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      background-color: #0a0a0a;
+      color: #f5f0e6;
+      font-family: 'Inter', sans-serif;
+      overflow-x: hidden;
+    }
+    .arch-grid {
+      background-image:
+        linear-gradient(to right, rgba(201, 169, 110, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(201, 169, 110, 0.035) 1px, transparent 1px);
+      background-size: 44px 44px;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0a0a0a; }
+    ::-webkit-scrollbar-thumb { background: #2c2822; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #c9a96e; }
+
+    .vault-checkbox {
+      appearance: none;
+      width: 17px;
+      height: 17px;
+      border-radius: 4px;
+      border: 1.5px solid #595349;
+      background-color: rgba(10, 10, 10, 0.9);
+      cursor: pointer;
+      display: inline-grid;
+      place-content: center;
+      transition: all 0.15s ease;
+    }
+    .vault-checkbox:checked {
+      background-color: #c9a96e;
+      border-color: #c9a96e;
+    }
+    .vault-checkbox:checked::before {
+      content: '✓';
+      font-size: 11px;
+      font-weight: 800;
+      color: #0a0a0a;
+      line-height: 1;
+    }
+    .card-lift {
+      transition: transform 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+    }
+    .card-lift:hover {
+      transform: translateY(-2px);
+      border-color: rgba(201, 169, 110, 0.55);
+      background-color: #191919;
+    }
+    .drop-active {
+      border-color: #c9a96e !important;
+      background-color: rgba(201, 169, 110, 0.08) !important;
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .anim-fade { animation: fadeUp 0.2s ease-out forwards; }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Inter, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:JetBrains Mono, monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-0{inset:0px}.left-3\.5{left:0.875rem}.top-0{top:0px}.top-1\/2{top:50%}.bottom-5{bottom:1.25rem}.right-5{right:1.25rem}.top-20{top:5rem}.bottom-2{bottom:0.5rem}.left-2{left:0.5rem}.left-2\.5{left:0.625rem}.right-2{right:0.5rem}.right-2\.5{right:0.625rem}.top-2\.5{top:0.625rem}.z-40{z-index:40}.z-30{z-index:30}.z-50{z-index:50}.z-20{z-index:20}.col-span-2{grid-column:span 2 / span 2}.mx-auto{margin-left:auto;margin-right:auto}.mt-0\.5{margin-top:0.125rem}.mb-1{margin-bottom:0.25rem}.mb-1\.5{margin-bottom:0.375rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-5{margin-bottom:1.25rem}.mt-1{margin-top:0.25rem}.ml-1{margin-left:0.25rem}.block{display:block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-10{height:2.5rem}.h-16{height:4rem}.h-3\.5{height:0.875rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-14{height:3.5rem}.h-7{height:1.75rem}.h-9{height:2.25rem}.h-11{height:2.75rem}.h-3{height:0.75rem}.h-36{height:9rem}.h-full{height:100%}.max-h-\[280px\]{max-height:280px}.max-h-52{max-height:13rem}.max-h-\[90vh\]{max-height:90vh}.max-h-\[92vh\]{max-height:92vh}.min-h-screen{min-height:100vh}.min-h-\[280px\]{min-height:280px}.w-10{width:2.5rem}.w-3\.5{width:0.875rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-full{width:100%}.w-14{width:3.5rem}.w-7{width:1.75rem}.w-9{width:2.25rem}.w-11{width:2.75rem}.w-3{width:0.75rem}.min-w-0{min-width:0px}.max-w-\[1760px\]{max-width:1760px}.max-w-3xl{max-width:48rem}.max-w-4xl{max-width:56rem}.max-w-md{max-width:28rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.border-collapse{border-collapse:collapse}.-translate-y-1\/2{--tw-translate-y:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.resize-none{resize:none}.list-inside{list-style-position:inside}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-5{gap:1.25rem}.gap-4{gap:1rem}.space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.space-y-1 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.25rem * var(--tw-space-y-reverse))}.divide-y > :not([hidden]) ~ :not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px * calc(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px * var(--tw-divide-y-reverse))}.divide-line\/70 > :not([hidden]) ~ :not([hidden]){border-color:rgb(38 38 38 / 0.7)}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-all{word-break:break-all}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-md{border-radius:0.375rem}.rounded-t-lg{border-top-left-radius:0.5rem;border-top-right-radius:0.5rem}.border{border-width:1px}.border-2{border-width:2px}.border-x{border-left-width:1px;border-right-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-emerald-500\/45{border-color:rgb(16 185 129 / 0.45)}.border-gold\/45{border-color:rgb(201 169 110 / 0.45)}.border-gold\/50{border-color:rgb(201 169 110 / 0.5)}.border-gold\/60{border-color:rgb(201 169 110 / 0.6)}.border-line{--tw-border-opacity:1;border-color:rgb(38 38 38 / var(--tw-border-opacity, 1))}.border-red-500\/40{border-color:rgb(239 68 68 / 0.4)}.border-red-500\/60{border-color:rgb(239 68 68 / 0.6)}.border-transparent{border-color:transparent}.border-gold\/40{border-color:rgb(201 169 110 / 0.4)}.border-line\/70{border-color:rgb(38 38 38 / 0.7)}.border-red-500\/50{border-color:rgb(239 68 68 / 0.5)}.border-amber-500\/40{border-color:rgb(245 158 11 / 0.4)}.border-emerald-500\/50{border-color:rgb(16 185 129 / 0.5)}.border-gold{--tw-border-opacity:1;border-color:rgb(201 169 110 / var(--tw-border-opacity, 1))}.border-gold\/35{border-color:rgb(201 169 110 / 0.35)}.bg-emerald-500\/15{background-color:rgb(16 185 129 / 0.15)}.bg-gold{--tw-bg-opacity:1;background-color:rgb(201 169 110 / var(--tw-bg-opacity, 1))}.bg-gold\/15{background-color:rgb(201 169 110 / 0.15)}.bg-matte{--tw-bg-opacity:1;background-color:rgb(10 10 10 / var(--tw-bg-opacity, 1))}.bg-matte\/70{background-color:rgb(10 10 10 / 0.7)}.bg-matte\/95{background-color:rgb(10 10 10 / 0.95)}.bg-panel{--tw-bg-opacity:1;background-color:rgb(20 20 20 / var(--tw-bg-opacity, 1))}.bg-red-500\/20{background-color:rgb(239 68 68 / 0.2)}.bg-red-950\/30{background-color:rgb(69 10 10 / 0.3)}.bg-\[\#171511\]{--tw-bg-opacity:1;background-color:rgb(23 21 17 / var(--tw-bg-opacity, 1))}.bg-black\/80{background-color:rgb(0 0 0 / 0.8)}.bg-black\/85{background-color:rgb(0 0 0 / 0.85)}.bg-matte\/60{background-color:rgb(10 10 10 / 0.6)}.bg-red-500\/15{background-color:rgb(239 68 68 / 0.15)}.bg-emerald-500\/20{background-color:rgb(16 185 129 / 0.2)}.bg-matte\/40{background-color:rgb(10 10 10 / 0.4)}.bg-matte\/85{background-color:rgb(10 10 10 / 0.85)}.bg-matte\/90{background-color:rgb(10 10 10 / 0.9)}.object-cover{object-fit:cover}.p-2\.5{padding:0.625rem}.p-4{padding:1rem}.p-1{padding:0.25rem}.p-3{padding:0.75rem}.p-5{padding:1.25rem}.p-7{padding:1.75rem}.p-1\.5{padding:0.375rem}.p-3\.5{padding:0.875rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-5{padding-top:1.25rem;padding-bottom:1.25rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-16{padding-top:4rem;padding-bottom:4rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.py-4{padding-top:1rem;padding-bottom:1rem}.pb-3{padding-bottom:0.75rem}.pl-10{padding-left:2.5rem}.pr-1{padding-right:0.25rem}.pr-4{padding-right:1rem}.pt-3{padding-top:0.75rem}.pb-1{padding-bottom:0.25rem}.pt-1{padding-top:0.25rem}.pt-2{padding-top:0.5rem}.pt-2\.5{padding-top:0.625rem}.text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}.font-display{font-family:Montserrat, sans-serif}.font-mono{font-family:JetBrains Mono, monospace}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.text-\[9px\]{font-size:9px}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.tracking-\[0\.14em\]{letter-spacing:0.14em}.tracking-\[0\.16em\]{letter-spacing:0.16em}.tracking-\[0\.18em\]{letter-spacing:0.18em}.tracking-tighter{letter-spacing:-0.05em}.tracking-wider{letter-spacing:0.05em}.tracking-\[0\.12em\]{letter-spacing:0.12em}.tracking-\[0\.15em\]{letter-spacing:0.15em}.tracking-\[0\.1em\]{letter-spacing:0.1em}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183 / var(--tw-text-opacity, 1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153 / var(--tw-text-opacity, 1))}.text-gold{--tw-text-opacity:1;color:rgb(201 169 110 / var(--tw-text-opacity, 1))}.text-ivory{--tw-text-opacity:1;color:rgb(245 240 230 / var(--tw-text-opacity, 1))}.text-matte{--tw-text-opacity:1;color:rgb(10 10 10 / var(--tw-text-opacity, 1))}.text-muted{--tw-text-opacity:1;color:rgb(143 138 128 / var(--tw-text-opacity, 1))}.text-red-200{--tw-text-opacity:1;color:rgb(254 202 202 / var(--tw-text-opacity, 1))}.text-red-200\/75{color:rgb(254 202 202 / 0.75)}.text-red-300{--tw-text-opacity:1;color:rgb(252 165 165 / var(--tw-text-opacity, 1))}.text-red-300\/90{color:rgb(252 165 165 / 0.9)}.text-red-400{--tw-text-opacity:1;color:rgb(248 113 113 / var(--tw-text-opacity, 1))}.text-emerald-300\/90{color:rgb(110 231 183 / 0.9)}.text-ivory\/80{color:rgb(245 240 230 / 0.8)}.text-ivory\/85{color:rgb(245 240 230 / 0.85)}.text-ivory\/90{color:rgb(245 240 230 / 0.9)}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-75{opacity:0.75}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.outline-none{outline:2px solid transparent;outline-offset:2px}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.selection\:bg-gold *::selection{--tw-bg-opacity:1;background-color:rgb(201 169 110 / var(--tw-bg-opacity, 1))}.selection\:text-matte *::selection{--tw-text-opacity:1;color:rgb(10 10 10 / var(--tw-text-opacity, 1))}.selection\:bg-gold::selection{--tw-bg-opacity:1;background-color:rgb(201 169 110 / var(--tw-bg-opacity, 1))}.selection\:text-matte::selection{--tw-text-opacity:1;color:rgb(10 10 10 / var(--tw-text-opacity, 1))}.placeholder\:text-muted\/70::placeholder{color:rgb(143 138 128 / 0.7)}.hover\:border-gold\/60:hover{border-color:rgb(201 169 110 / 0.6)}.hover\:border-red-500\/40:hover{border-color:rgb(239 68 68 / 0.4)}.hover\:border-gold:hover{--tw-border-opacity:1;border-color:rgb(201 169 110 / var(--tw-border-opacity, 1))}.hover\:border-line:hover{--tw-border-opacity:1;border-color:rgb(38 38 38 / var(--tw-border-opacity, 1))}.hover\:bg-emerald-500\/25:hover{background-color:rgb(16 185 129 / 0.25)}.hover\:bg-gold:hover{--tw-bg-opacity:1;background-color:rgb(201 169 110 / var(--tw-bg-opacity, 1))}.hover\:bg-gold\/15:hover{background-color:rgb(201 169 110 / 0.15)}.hover\:bg-goldHover:hover{--tw-bg-opacity:1;background-color:rgb(216 186 130 / var(--tw-bg-opacity, 1))}.hover\:bg-red-500:hover{--tw-bg-opacity:1;background-color:rgb(239 68 68 / var(--tw-bg-opacity, 1))}.hover\:bg-red-500\/15:hover{background-color:rgb(239 68 68 / 0.15)}.hover\:text-matte:hover{--tw-text-opacity:1;color:rgb(10 10 10 / var(--tw-text-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:text-ivory:hover{--tw-text-opacity:1;color:rgb(245 240 230 / var(--tw-text-opacity, 1))}.hover\:text-red-400:hover{--tw-text-opacity:1;color:rgb(248 113 113 / var(--tw-text-opacity, 1))}.hover\:text-gold:hover{--tw-text-opacity:1;color:rgb(201 169 110 / var(--tw-text-opacity, 1))}.focus\:border-gold:focus{--tw-border-opacity:1;border-color:rgb(201 169 110 / var(--tw-border-opacity, 1))}@media (min-width: 640px){.sm\:col-span-3{grid-column:span 3 / span 3}.sm\:inline{display:inline}.sm\:flex{display:flex}.sm\:hidden{display:none}.sm\:h-\[72px\]{height:72px}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-center{align-items:center}.sm\:p-6{padding:1.5rem}.sm\:px-4{padding-left:1rem;padding-right:1rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:py-6{padding-top:1.5rem;padding-bottom:1.5rem}.sm\:text-\[11px\]{font-size:11px}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}}@media (min-width: 768px){.md\:flex{display:flex}}@media (min-width: 1024px){.lg\:sticky{position:sticky}.lg\:top-24{top:6rem}.lg\:col-span-5{grid-column:span 5 / span 5}.lg\:col-span-7{grid-column:span 7 / span 7}.lg\:inline{display:inline}.lg\:hidden{display:none}.lg\:max-h-\[44vh\]{max-height:44vh}.lg\:w-72{width:18rem}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.lg\:flex-row{flex-direction:row}.lg\:border-b-0{border-bottom-width:0px}.lg\:border-r{border-right-width:1px}.lg\:px-8{padding-left:2rem;padding-right:2rem}}@media (min-width: 1280px){.xl\:inline{display:inline}.xl\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}}@media (min-width: 1536px){.\32xl\:grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}}</style></head>
+<body class="bg-matte arch-grid min-h-screen flex flex-col antialiased selection:bg-gold selection:text-matte">
+
+  <!-- ==================== HEADER ==================== -->
+  <header class="sticky top-0 z-40 bg-matte/95 backdrop-blur-md border-b border-line">
+    <div class="max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-3">
+      <!-- Brand -->
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-panel border border-gold/50 flex items-center justify-center shrink-0">
+          <span class="font-display font-extrabold text-gold text-sm tracking-tighter">HD</span>
+        </div>
+        <div class="min-w-0">
+          <h1 class="font-display font-bold text-xs sm:text-sm uppercase tracking-[0.18em] text-ivory truncate">
+            HAN DĪD <span class="text-gold">Visuals</span>
+          </h1>
+          <p class="text-[10px] font-mono uppercase tracking-[0.14em] text-muted truncate">
+            Project Asset Database • Local-First Vault
+          </p>
+        </div>
+      </div>
+
+      <!-- Desktop Action Buttons -->
+      <div class="flex items-center gap-2 shrink-0">
+        <!-- Portfolio Preview & MERN Notes -->
+        <button onclick="openPortfolioModal()" class="hidden md:flex items-center gap-1.5 px-3 py-2 rounded-lg bg-panel border border-line hover:border-gold/60 text-ivory text-[11px] font-display font-semibold uppercase tracking-wider transition-colors" title="Preview projects.json &amp; copy GitHub Pages snippet">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="code-2" aria-hidden="true" class="lucide lucide-code-2 w-3.5 h-3.5 text-gold"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg>
+          <span class="hidden xl:inline">Portfolio Preview</span>
+        </button>
+
+        <!-- Full Backup Export / Import -->
+        <button onclick="exportFullBackup()" class="hidden sm:flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-panel border border-line hover:border-gold/60 text-ivory text-[11px] transition-colors" title="Export Full JSON Backup">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="database-backup" aria-hidden="true" class="lucide lucide-database-backup w-3.5 h-3.5 text-gold"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 12a9 3 0 0 0 5 2.69"></path><path d="M21 9.3V5"></path><path d="M3 5v14a9 3 0 0 0 6.47 2.88"></path><path d="M12 12v4h4"></path><path d="M13 20a5 5 0 0 0 9-3 4.5 4.5 0 0 0-4.5-4.5c-1.33 0-2.54.54-3.41 1.41L12 16"></path></svg>
+        </button>
+        <button onclick="document.getElementById('import-json-input').click()" class="hidden sm:flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-panel border border-line hover:border-gold/60 text-ivory text-[11px] transition-colors" title="Import JSON Backup">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder-input" aria-hidden="true" class="lucide lucide-folder-input w-3.5 h-3.5 text-gold"><path d="M2 13h8"></path><path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"></path><path d="m7 16 3-3-3-3"></path></svg>
+        </button>
+        <input id="import-json-input" type="file" accept=".json" class="hidden" onchange="importFullBackup(this.files[0])">
+
+        <!-- Export Public projects.json -->
+        <button onclick="exportPublicProjectsJson()" class="hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/45 hover:bg-emerald-500/25 text-emerald-300 text-[10px] sm:text-[11px] font-display font-bold uppercase tracking-wider transition-colors" title="Export strictly filtered isPublic projects.json for GitHub Pages">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="globe" aria-hidden="true" class="lucide lucide-globe w-3.5 h-3.5"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+          <span class="hidden lg:inline">Export Public projects.json</span>
+          <span class="lg:hidden">Public JSON</span>
+        </button>
+
+        <!-- Download GitHub ZIP -->
+        <button onclick="downloadGitHubZip()" class="hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-lg bg-panel border border-gold/60 hover:bg-gold/15 text-gold text-[10px] sm:text-[11px] font-display font-bold uppercase tracking-wider transition-colors" title="Download ready-to-publish GitHub Pages ZIP bundle">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file-archive" aria-hidden="true" class="lucide lucide-file-archive w-3.5 h-3.5"><path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M8 12v-1"></path><path d="M8 18v-2"></path><path d="M8 7V6"></path><circle cx="8" cy="20" r="2"></circle></svg>
+          <span class="hidden lg:inline">Download GitHub ZIP</span>
+          <span class="lg:hidden">GitHub ZIP</span>
+        </button>
+
+        <!-- Upload Assets -->
+        <button onclick="openUploadModal()" class="flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-lg bg-gold hover:bg-goldHover text-matte font-display font-bold text-[11px] uppercase tracking-wider transition-colors">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="upload-cloud" aria-hidden="true" class="lucide lucide-upload-cloud w-4 h-4"><path d="M12 13v8"></path><path d="M5 16.75A7 7 0 1 1 15.71 9h1.79a4.5 4.5 0 0 1 1.5 8.742"></path><path d="m9 16 3-3 3 3"></path></svg>
+          <span class="hidden sm:inline">Upload</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN LAYOUT ==================== -->
+  <main class="flex-1 max-w-[1760px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+    <div class="flex flex-col lg:flex-row gap-5 items-start">
+
+      <!-- SIDEBAR: PROJECT FOLDERS + STATS + TRASH -->
+      <aside class="w-full lg:w-72 shrink-0 bg-panel border border-line rounded-2xl p-4 space-y-4 lg:sticky lg:top-24">
+        <div class="flex items-center justify-between pb-3 border-b border-line">
+          <div>
+            <h2 class="font-display font-bold text-xs uppercase tracking-[0.16em] text-ivory">Project Folders</h2>
+            <p class="text-[10px] font-mono text-muted mt-0.5">Globe = Public on Portfolio</p>
+          </div>
+          <button onclick="openProjectModal()" class="px-2.5 py-1.5 rounded-lg bg-gold/15 border border-gold/45 hover:bg-gold hover:text-matte text-gold text-[10px] font-display font-bold uppercase tracking-wider transition-colors flex items-center gap-1">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder-plus" aria-hidden="true" class="lucide lucide-folder-plus w-3.5 h-3.5"><path d="M12 10v6"></path><path d="M9 13h6"></path><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>New
+          </button>
+        </div>
+
+        <!-- Folders List -->
+        <div id="project-list" class="space-y-1.5 max-h-[280px] lg:max-h-[44vh] overflow-y-auto pr-1">
+        <button onclick="selectProject('ALL')" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs border transition-all bg-gold/15 border-gold/50 text-gold font-semibold">
+          <span class="flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="layers" aria-hidden="true" class="lucide lucide-layers w-4 h-4"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg><span class="font-display uppercase tracking-wider">All Projects</span></span>
+          <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line">5</span>
+        </button>
+          <div class="flex items-center gap-1 rounded-xl border transition-all bg-matte/40 border-transparent hover:border-line">
+            <button onclick="selectProject('proj_30x60')" class="flex-1 flex items-center justify-between px-2.5 py-2 text-xs min-w-0 text-ivory/85">
+              <span class="flex items-center gap-2 min-w-0"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder" aria-hidden="true" class="lucide lucide-folder w-4 h-4 shrink-0"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg><span class="truncate">30x60 ft Exterior House</span></span>
+              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line ml-1 shrink-0">2</span>
+            </button>
+            <button onclick="toggleProjectPublic('proj_30x60')" class="p-1.5 text-emerald-400" title="Public on Portfolio">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="globe" aria-hidden="true" class="lucide lucide-globe w-3.5 h-3.5"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+            </button>
+            <button onclick="openProjectModal('proj_30x60')" class="p-1.5 text-muted hover:text-gold" title="Edit Project">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-3 h-3"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+            </button>
+            <button onclick="deleteProject('proj_30x60')" class="p-1.5 text-muted hover:text-red-400" title="Delete Project">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3.5 h-3.5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+            </button>
+          </div>
+          <div class="flex items-center gap-1 rounded-xl border transition-all bg-matte/40 border-transparent hover:border-line">
+            <button onclick="selectProject('proj_gate')" class="flex-1 flex items-center justify-between px-2.5 py-2 text-xs min-w-0 text-ivory/85">
+              <span class="flex items-center gap-2 min-w-0"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder" aria-hidden="true" class="lucide lucide-folder w-4 h-4 shrink-0"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg><span class="truncate">Blender Gate Architecture</span></span>
+              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line ml-1 shrink-0">2</span>
+            </button>
+            <button onclick="toggleProjectPublic('proj_gate')" class="p-1.5 text-emerald-400" title="Public on Portfolio">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="globe" aria-hidden="true" class="lucide lucide-globe w-3.5 h-3.5"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+            </button>
+            <button onclick="openProjectModal('proj_gate')" class="p-1.5 text-muted hover:text-gold" title="Edit Project">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-3 h-3"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+            </button>
+            <button onclick="deleteProject('proj_gate')" class="p-1.5 text-muted hover:text-red-400" title="Delete Project">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3.5 h-3.5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+            </button>
+          </div>
+          <div class="flex items-center gap-1 rounded-xl border transition-all bg-matte/40 border-transparent hover:border-line">
+            <button onclick="selectProject('proj_villa')" class="flex-1 flex items-center justify-between px-2.5 py-2 text-xs min-w-0 text-ivory/85">
+              <span class="flex items-center gap-2 min-w-0"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder" aria-hidden="true" class="lucide lucide-folder w-4 h-4 shrink-0"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg><span class="truncate">45x80 ft Modern Villa</span></span>
+              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line ml-1 shrink-0">1</span>
+            </button>
+            <button onclick="toggleProjectPublic('proj_villa')" class="p-1.5 text-muted hover:text-ivory" title="Private Vault">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="eye-off" aria-hidden="true" class="lucide lucide-eye-off w-3.5 h-3.5"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.8 10.8 0 0 1-1.444 2.49"></path><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"></path><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"></path><path d="m2 2 20 20"></path></svg>
+            </button>
+            <button onclick="openProjectModal('proj_villa')" class="p-1.5 text-muted hover:text-gold" title="Edit Project">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="pencil" aria-hidden="true" class="lucide lucide-pencil w-3 h-3"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+            </button>
+            <button onclick="deleteProject('proj_villa')" class="p-1.5 text-muted hover:text-red-400" title="Delete Project">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3.5 h-3.5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+            </button>
+          </div></div>
+
+        <!-- Trash / Recycle Bin -->
+        <div class="pt-3 border-t border-line">
+          <button id="btn-trash-nav" onclick="selectProject('TRASH')" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs border bg-matte/70 border-transparent text-red-300/90 hover:border-red-500/40">
+            <span class="flex items-center gap-2.5">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              <span class="font-display font-semibold uppercase tracking-wider">Trash / Bin</span>
+            </span>
+            <span id="trash-count" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line text-red-300">0</span>
+          </button>
+        </div>
+
+        <!-- Mini Storage Stats -->
+        <div class="pt-3 border-t border-line grid grid-cols-2 gap-2 text-[10px] font-mono">
+          <div class="bg-matte border border-line rounded-lg p-2.5">
+            <div class="text-muted uppercase">Assets</div>
+            <div id="stat-assets" class="text-ivory font-semibold text-sm mt-0.5">5</div>
+          </div>
+          <div class="bg-matte border border-line rounded-lg p-2.5">
+            <div class="text-muted uppercase">Storage</div>
+            <div id="stat-size" class="text-gold font-semibold text-sm mt-0.5">198.66 MB</div>
+          </div>
+          <div class="bg-matte border border-line rounded-lg p-2.5 col-span-2 flex items-center justify-between">
+            <span class="text-muted uppercase">Public Portfolio Ready</span>
+            <span id="stat-public" class="text-emerald-400 font-semibold">2</span>
+          </div>
+        </div>
+
+        <!-- Mobile Export Actions -->
+        <div class="sm:hidden pt-3 border-t border-line space-y-2">
+          <button onclick="exportPublicProjectsJson()" class="w-full py-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-[10px] font-display font-bold uppercase tracking-wider flex items-center justify-center gap-1.5">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="globe" aria-hidden="true" class="lucide lucide-globe w-3.5 h-3.5"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>Export Public projects.json
+          </button>
+          <button onclick="downloadGitHubZip()" class="w-full py-2.5 rounded-lg bg-matte border border-gold/60 text-gold text-[10px] font-display font-bold uppercase tracking-wider flex items-center justify-center gap-1.5">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file-archive" aria-hidden="true" class="lucide lucide-file-archive w-3.5 h-3.5"><path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M8 12v-1"></path><path d="M8 18v-2"></path><path d="M8 7V6"></path><circle cx="8" cy="20" r="2"></circle></svg>Download GitHub ZIP
+          </button>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="exportFullBackup()" class="py-2 rounded-lg bg-matte border border-line text-ivory text-[10px] font-display uppercase tracking-wider">Backup JSON</button>
+            <button onclick="document.getElementById('import-json-input').click()" class="py-2 rounded-lg bg-matte border border-line text-ivory text-[10px] font-display uppercase tracking-wider">Import JSON</button>
+          </div>
+          <button onclick="openPortfolioModal()" class="w-full py-2 rounded-lg bg-matte border border-line text-gold text-[10px] font-display uppercase tracking-wider">Portfolio Preview &amp; Snippet</button>
+        </div>
+      </aside>
+
+      <!-- RIGHT WORKSPACE -->
+      <div class="flex-1 min-w-0 w-full space-y-4">
+
+        <!-- Trash Banner -->
+        <div id="trash-banner" class="hidden bg-red-950/30 border border-red-500/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-5 h-5 text-red-400 shrink-0"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            <div>
+              <h3 class="font-display font-bold text-xs uppercase tracking-[0.14em] text-red-200">Trash / Recycle Bin</h3>
+              <p class="text-[11px] text-red-200/75">Soft-deleted assets can be restored or permanently removed.</p>
+            </div>
+          </div>
+          <button onclick="emptyTrash()" class="px-3.5 py-2 rounded-lg bg-red-500/20 border border-red-500/60 hover:bg-red-500 hover:text-white text-red-200 text-[11px] font-display font-bold uppercase tracking-wider transition-colors shrink-0">
+            Empty Trash
+          </button>
+        </div>
+
+        <!-- Search & Filter Bar -->
+        <div class="bg-panel border border-line rounded-2xl p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div class="relative flex-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="search" aria-hidden="true" class="lucide lucide-search w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></svg>
+              <input id="search-input" type="text" placeholder="Search title, filename, extension, SHA-256 hash, version, or tags..." class="w-full bg-matte border border-line focus:border-gold rounded-xl pl-10 pr-4 py-2.5 text-xs sm:text-sm text-ivory placeholder:text-muted/70 outline-none transition-colors" oninput="renderAssets()">
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0 flex-wrap">
+              <select id="status-filter" onchange="renderAssets()" class="bg-matte border border-line focus:border-gold rounded-xl px-3 py-2.5 text-xs text-ivory outline-none">
+                <option value="ALL">All Visibility</option>
+                <option value="PUBLIC">Public Only</option>
+                <option value="PRIVATE">Private Only</option>
+              </select>
+
+              <label class="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-matte border border-line text-[11px] font-display uppercase tracking-wider text-ivory/85 cursor-pointer select-none">
+                <input id="select-all-cb" type="checkbox" class="vault-checkbox" onchange="toggleSelectAll(this.checked)">
+                <span>All</span>
+              </label>
+
+              <div class="flex items-center bg-matte border border-line rounded-xl p-1">
+                <button id="view-grid-btn" onclick="setViewMode('grid')" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-bold uppercase tracking-wider bg-gold text-matte">Grid</button>
+                <button id="view-table-btn" onclick="setViewMode('table')" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-bold uppercase tracking-wider text-muted hover:text-ivory">List</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Smart Sub-folders -->
+          <div id="subfolder-bar" class="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-line/70"><button onclick="activeSubFolder='All Sub-folders';renderSubFolders();renderAssets()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-semibold uppercase tracking-wider border transition-colors bg-gold/15 border-gold text-gold">All Sub-folders <span class="font-mono opacity-75 ml-1">5</span></button><button onclick="activeSubFolder='CAD / 2D Plans';renderSubFolders();renderAssets()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-semibold uppercase tracking-wider border transition-colors bg-matte border-line text-muted hover:text-ivory">CAD / 2D Plans <span class="font-mono opacity-75 ml-1">1</span></button><button onclick="activeSubFolder='3D Source';renderSubFolders();renderAssets()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-semibold uppercase tracking-wider border transition-colors bg-matte border-line text-muted hover:text-ivory">3D Source <span class="font-mono opacity-75 ml-1">1</span></button><button onclick="activeSubFolder='Final Renders';renderSubFolders();renderAssets()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-semibold uppercase tracking-wider border transition-colors bg-matte border-line text-muted hover:text-ivory">Final Renders <span class="font-mono opacity-75 ml-1">2</span></button><button onclick="activeSubFolder='Deliverables';renderSubFolders();renderAssets()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-semibold uppercase tracking-wider border transition-colors bg-matte border-line text-muted hover:text-ivory">Deliverables <span class="font-mono opacity-75 ml-1">1</span></button></div>
+        </div>
+
+        <!-- Bulk Action Bar -->
+        <div id="bulk-bar" class="hidden sticky top-20 z-30 bg-[#171511] border border-gold/60 rounded-xl px-4 py-3 shadow-2xl flex-col sm:flex-row sm:items-center justify-between gap-3 anim-fade">
+          <div class="flex items-center gap-3">
+            <span class="px-2.5 py-1 rounded-md bg-gold text-matte font-display font-bold text-xs uppercase tracking-wider">
+              <span id="bulk-count">0</span> Selected
+            </span>
+            <button onclick="clearSelection()" class="text-xs font-mono text-muted hover:text-ivory underline">Clear</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="bulkSetVisibility(true)" class="px-2.5 py-1.5 rounded-lg bg-matte border border-emerald-500/45 text-emerald-300 text-[10px] font-display font-bold uppercase tracking-wider">Set Public</button>
+            <button onclick="bulkSetVisibility(false)" class="px-2.5 py-1.5 rounded-lg bg-matte border border-line text-muted hover:text-ivory text-[10px] font-display font-bold uppercase tracking-wider">Set Private</button>
+            <button onclick="bulkDownloadZip()" class="px-2.5 py-1.5 rounded-lg bg-gold/15 border border-gold/60 text-gold text-[10px] font-display font-bold uppercase tracking-wider flex items-center gap-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file-archive" aria-hidden="true" class="lucide lucide-file-archive w-3.5 h-3.5"><path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M8 12v-1"></path><path d="M8 18v-2"></path><path d="M8 7V6"></path><circle cx="8" cy="20" r="2"></circle></svg>ZIP Selected
+            </button>
+            <button id="bulk-delete-btn" onclick="bulkTrashOrDelete()" class="px-2.5 py-1.5 rounded-lg bg-red-500/15 border border-red-500/50 text-red-300 text-[10px] font-display font-bold uppercase tracking-wider">Move to Trash</button>
+          </div>
+        </div>
+
+        <!-- Assets Grid -->
+        <div id="assets-grid" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
+            <article class="bg-panel border border-line rounded-2xl overflow-hidden card-lift flex flex-col relative">
+              <div class="absolute top-2.5 left-2.5 z-20" onclick="event.stopPropagation()">
+                <input type="checkbox" class="vault-checkbox" onchange="toggleSelect('ast_1', this.checked)">
+              </div>
+              <div class="absolute top-2.5 right-2.5 z-20" onclick="event.stopPropagation();toggleAssetPublic('ast_1')">
+                <button class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border bg-emerald-500/20 border-emerald-500/50 text-emerald-300">Public</button>
+              </div>
+              <div onclick="openInspector('ast_1')" class="cursor-pointer flex-1 flex flex-col">
+                <div class="relative h-36 bg-matte border-b border-line overflow-hidden">
+                  <img src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22960%22%20height%3D%22540%22%20viewBox%3D%220%200%20960%20540%22%3E%0A%20%20%20%20%20%20%20%20%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23141418%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%230a0a0a%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%0A%20%20%20%20%20%20%20%20%3Crect%20width%3D%22960%22%20height%3D%22540%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cg%20stroke%3D%22%23c9a96e%22%20stroke-opacity%3D%220.14%22%20stroke-width%3D%221%22%3E%3Cpath%20d%3D%22M0%20135%20H960%20M0%20270%20H960%20M0%20405%20H960%20M240%200%20V540%20M480%200%20V540%20M720%200%20V540%22%2F%3E%3C%2Fg%3E%0A%20%20%20%20%20%20%20%20%3Cpolygon%20points%3D%22210%2C380%20480%2C130%20750%2C380%22%20fill%3D%22none%22%20stroke%3D%22%23c9a96e%22%20stroke-width%3D%222.2%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Crect%20x%3D%22305%22%20y%3D%22255%22%20width%3D%22350%22%20height%3D%22125%22%20fill%3D%22%23c9a96e%22%20fill-opacity%3D%220.08%22%20stroke%3D%22%23f5f0e6%22%20stroke-opacity%3D%220.6%22%20stroke-width%3D%221.5%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Crect%20x%3D%22435%22%20y%3D%22305%22%20width%3D%2290%22%20height%3D%2275%22%20fill%3D%22none%22%20stroke%3D%22%23c9a96e%22%20stroke-width%3D%222%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Ctext%20x%3D%22480%22%20y%3D%22445%22%20text-anchor%3D%22middle%22%20fill%3D%22%23f5f0e6%22%20font-family%3D%22Montserrat%2C%20sans-serif%22%20font-size%3D%2222%22%20font-weight%3D%22700%22%20letter-spacing%3D%224%22%3E30%C3%9760%20FT%20HOUSE%3C%2Ftext%3E%0A%20%20%20%20%20%20%20%20%3Ctext%20x%3D%22480%22%20y%3D%22476%22%20text-anchor%3D%22middle%22%20fill%3D%22%23c9a96e%22%20font-family%3D%22monospace%22%20font-size%3D%2213%22%20letter-spacing%3D%222%22%3EDUSK%20FINAL%20%E2%80%A2%204K%3C%2Ftext%3E%0A%20%20%20%20%20%20%3C%2Fsvg%3E" alt="30x60 Dusk Elevation Final" class="w-full h-full object-cover">
+                  <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">Final</span>
+                  <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">17.58 MB</span>
+                </div>
+                <div class="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 class="font-display font-semibold text-xs uppercase text-ivory truncate">30x60 Dusk Elevation Final</h3>
+                    <p class="font-mono text-[10px] text-muted truncate mt-0.5">30x60_dusk_final.png</p>
+                  </div>
+                  
+                    <div class="flex items-center justify-between pt-2 border-t border-line/70 text-[10px] font-mono">
+                      <span class="text-gold truncate">30x60 ft Exterior House</span>
+                      <span class="text-muted">Final Renders</span>
+                    </div>
+                  
+                </div>
+              </div>
+            </article>
+            <article class="bg-panel border border-line rounded-2xl overflow-hidden card-lift flex flex-col relative">
+              <div class="absolute top-2.5 left-2.5 z-20" onclick="event.stopPropagation()">
+                <input type="checkbox" class="vault-checkbox" onchange="toggleSelect('ast_2', this.checked)">
+              </div>
+              <div class="absolute top-2.5 right-2.5 z-20" onclick="event.stopPropagation();toggleAssetPublic('ast_2')">
+                <button class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border bg-matte/90 border-amber-500/40 text-amber-300">Source Only</button>
+              </div>
+              <div onclick="openInspector('ast_2')" class="cursor-pointer flex-1 flex flex-col">
+                <div class="relative h-36 bg-matte border-b border-line overflow-hidden">
+                  <div class="w-full h-full flex flex-col items-center justify-center gap-1.5">
+                         <div class="w-11 h-11 rounded-xl bg-panel border border-gold/35 flex items-center justify-center text-gold"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file" aria-hidden="true" class="lucide lucide-file w-5 h-5"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path></svg></div>
+                         <span class="font-mono text-[10px] uppercase text-gold">.dwg</span>
+                       </div>
+                  <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">v2</span>
+                  <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">8.03 MB</span>
+                </div>
+                <div class="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 class="font-display font-semibold text-xs uppercase text-ivory truncate">30x60 Working Floor Plan</h3>
+                    <p class="font-mono text-[10px] text-muted truncate mt-0.5">30x60_working_plan.dwg</p>
+                  </div>
+                  
+                    <div class="flex items-center justify-between pt-2 border-t border-line/70 text-[10px] font-mono">
+                      <span class="text-gold truncate">30x60 ft Exterior House</span>
+                      <span class="text-muted">CAD / 2D Plans</span>
+                    </div>
+                  
+                </div>
+              </div>
+            </article>
+            <article class="bg-panel border border-line rounded-2xl overflow-hidden card-lift flex flex-col relative">
+              <div class="absolute top-2.5 left-2.5 z-20" onclick="event.stopPropagation()">
+                <input type="checkbox" class="vault-checkbox" onchange="toggleSelect('ast_3', this.checked)">
+              </div>
+              <div class="absolute top-2.5 right-2.5 z-20" onclick="event.stopPropagation();toggleAssetPublic('ast_3')">
+                <button class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border bg-emerald-500/20 border-emerald-500/50 text-emerald-300">Public</button>
+              </div>
+              <div onclick="openInspector('ast_3')" class="cursor-pointer flex-1 flex flex-col">
+                <div class="relative h-36 bg-matte border-b border-line overflow-hidden">
+                  <img src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22960%22%20height%3D%22540%22%20viewBox%3D%220%200%20960%20540%22%3E%0A%20%20%20%20%20%20%20%20%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%232c3844%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23171c22%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%0A%20%20%20%20%20%20%20%20%3Crect%20width%3D%22960%22%20height%3D%22540%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cg%20stroke%3D%22%23c9a96e%22%20stroke-opacity%3D%220.14%22%20stroke-width%3D%221%22%3E%3Cpath%20d%3D%22M0%20135%20H960%20M0%20270%20H960%20M0%20405%20H960%20M240%200%20V540%20M480%200%20V540%20M720%200%20V540%22%2F%3E%3C%2Fg%3E%0A%20%20%20%20%20%20%20%20%3Cpolygon%20points%3D%22210%2C380%20480%2C130%20750%2C380%22%20fill%3D%22none%22%20stroke%3D%22%23c9a96e%22%20stroke-width%3D%222.2%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Crect%20x%3D%22305%22%20y%3D%22255%22%20width%3D%22350%22%20height%3D%22125%22%20fill%3D%22%23c9a96e%22%20fill-opacity%3D%220.08%22%20stroke%3D%22%23f5f0e6%22%20stroke-opacity%3D%220.6%22%20stroke-width%3D%221.5%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Crect%20x%3D%22435%22%20y%3D%22305%22%20width%3D%2290%22%20height%3D%2275%22%20fill%3D%22none%22%20stroke%3D%22%23c9a96e%22%20stroke-width%3D%222%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Ctext%20x%3D%22480%22%20y%3D%22445%22%20text-anchor%3D%22middle%22%20fill%3D%22%23f5f0e6%22%20font-family%3D%22Montserrat%2C%20sans-serif%22%20font-size%3D%2222%22%20font-weight%3D%22700%22%20letter-spacing%3D%224%22%3EGATE%20ARCHITECTURE%3C%2Ftext%3E%0A%20%20%20%20%20%20%20%20%3Ctext%20x%3D%22480%22%20y%3D%22476%22%20text-anchor%3D%22middle%22%20fill%3D%22%23c9a96e%22%20font-family%3D%22monospace%22%20font-size%3D%2213%22%20letter-spacing%3D%222%22%3EHERO%20RENDER%20%E2%80%A2%20BLENDER%3C%2Ftext%3E%0A%20%20%20%20%20%20%3C%2Fsvg%3E" alt="Main Gate Hero Render" class="w-full h-full object-cover">
+                  <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">Final</span>
+                  <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">10.68 MB</span>
+                </div>
+                <div class="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 class="font-display font-semibold text-xs uppercase text-ivory truncate">Main Gate Hero Render</h3>
+                    <p class="font-mono text-[10px] text-muted truncate mt-0.5">gate_hero_render.jpg</p>
+                  </div>
+                  
+                    <div class="flex items-center justify-between pt-2 border-t border-line/70 text-[10px] font-mono">
+                      <span class="text-gold truncate">Blender Gate Architecture</span>
+                      <span class="text-muted">Final Renders</span>
+                    </div>
+                  
+                </div>
+              </div>
+            </article>
+            <article class="bg-panel border border-line rounded-2xl overflow-hidden card-lift flex flex-col relative">
+              <div class="absolute top-2.5 left-2.5 z-20" onclick="event.stopPropagation()">
+                <input type="checkbox" class="vault-checkbox" onchange="toggleSelect('ast_4', this.checked)">
+              </div>
+              <div class="absolute top-2.5 right-2.5 z-20" onclick="event.stopPropagation();toggleAssetPublic('ast_4')">
+                <button class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border bg-matte/90 border-amber-500/40 text-amber-300">Source Only</button>
+              </div>
+              <div onclick="openInspector('ast_4')" class="cursor-pointer flex-1 flex flex-col">
+                <div class="relative h-36 bg-matte border-b border-line overflow-hidden">
+                  <div class="w-full h-full flex flex-col items-center justify-center gap-1.5">
+                         <div class="w-11 h-11 rounded-xl bg-panel border border-gold/35 flex items-center justify-center text-gold"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file" aria-hidden="true" class="lucide lucide-file w-5 h-5"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path></svg></div>
+                         <span class="font-mono text-[10px] uppercase text-gold">.blend</span>
+                       </div>
+                  <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">v3</span>
+                  <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">139.00 MB</span>
+                </div>
+                <div class="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 class="font-display font-semibold text-xs uppercase text-ivory truncate">Gate Master Scene Source</h3>
+                    <p class="font-mono text-[10px] text-muted truncate mt-0.5">gate_master_scene.blend</p>
+                  </div>
+                  
+                    <div class="flex items-center justify-between pt-2 border-t border-line/70 text-[10px] font-mono">
+                      <span class="text-gold truncate">Blender Gate Architecture</span>
+                      <span class="text-muted">3D Source</span>
+                    </div>
+                  
+                </div>
+              </div>
+            </article>
+            <article class="bg-panel border border-line rounded-2xl overflow-hidden card-lift flex flex-col relative">
+              <div class="absolute top-2.5 left-2.5 z-20" onclick="event.stopPropagation()">
+                <input type="checkbox" class="vault-checkbox" onchange="toggleSelect('ast_5', this.checked)">
+              </div>
+              <div class="absolute top-2.5 right-2.5 z-20" onclick="event.stopPropagation();toggleAssetPublic('ast_5')">
+                <button class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border bg-matte/90 border-line text-muted">Private</button>
+              </div>
+              <div onclick="openInspector('ast_5')" class="cursor-pointer flex-1 flex flex-col">
+                <div class="relative h-36 bg-matte border-b border-line overflow-hidden">
+                  <div class="w-full h-full flex flex-col items-center justify-center gap-1.5">
+                         <div class="w-11 h-11 rounded-xl bg-panel border border-gold/35 flex items-center justify-center text-gold"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file" aria-hidden="true" class="lucide lucide-file w-5 h-5"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path></svg></div>
+                         <span class="font-mono text-[10px] uppercase text-gold">.pdf</span>
+                       </div>
+                  <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">v1</span>
+                  <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">23.37 MB</span>
+                </div>
+                <div class="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 class="font-display font-semibold text-xs uppercase text-ivory truncate">45x80 Villa Client Booklet</h3>
+                    <p class="font-mono text-[10px] text-muted truncate mt-0.5">45x80_villa_presentation.pdf</p>
+                  </div>
+                  
+                    <div class="flex items-center justify-between pt-2 border-t border-line/70 text-[10px] font-mono">
+                      <span class="text-gold truncate">45x80 ft Modern Villa</span>
+                      <span class="text-muted">Deliverables</span>
+                    </div>
+                  
+                </div>
+              </div>
+            </article></div>
+
+        <!-- Assets Table -->
+        <div id="assets-table-wrap" class="hidden bg-panel border border-line rounded-2xl overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-matte/70 border-b border-line text-[10px] font-display uppercase tracking-[0.14em] text-muted">
+                  <th class="py-3 px-3 w-10">Sel</th>
+                  <th class="py-3 px-3">Asset</th>
+                  <th class="py-3 px-3">Sub-folder</th>
+                  <th class="py-3 px-3">Project</th>
+                  <th class="py-3 px-3">Status</th>
+                  <th class="py-3 px-3">Size</th>
+                  <th class="py-3 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="assets-table-body" class="divide-y divide-line/70 text-xs font-mono"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Empty State -->
+        <div id="empty-state" class="hidden bg-panel border border-dashed border-line rounded-2xl py-16 px-6 text-center">
+          <div class="w-14 h-14 rounded-2xl bg-matte border border-gold/40 flex items-center justify-center mx-auto mb-3 text-gold">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder-open" aria-hidden="true" class="lucide lucide-folder-open w-7 h-7"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
+          </div>
+          <h3 id="empty-title" class="font-display font-bold text-sm uppercase tracking-[0.14em] text-ivory mb-1.5">No Assets Found</h3>
+          <p class="text-xs text-muted max-w-md mx-auto mb-5">Upload any file format (.blend, .skp, .psd, .dwg, .png, .jpg, .mp4, .pdf, .zip) with zero size limits.</p>
+          <button onclick="openUploadModal()" class="px-5 py-2.5 rounded-lg bg-gold hover:bg-goldHover text-matte font-display font-bold text-xs uppercase tracking-wider">Upload Files</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ==================== MODAL: UPLOAD (MULTI-FILE + SHA-256) ==================== -->
+  <div id="upload-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-6">
+    <div class="bg-panel border border-line rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl anim-fade">
+      <div class="px-5 py-4 border-b border-line flex items-center justify-between">
+        <div>
+          <h2 class="font-display font-bold text-sm uppercase tracking-[0.15em] text-ivory">Upload Assets <span class="text-gold">(SHA-256 Checked)</span></h2>
+          <p class="text-[11px] text-muted">IndexedDB local storage • Zero MB limit • Duplicate detection enabled</p>
+        </div>
+        <button onclick="closeUploadModal()" class="text-muted hover:text-ivory"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-5 h-5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4 flex-1">
+        <div id="dropzone" onclick="document.getElementById('file-input').click()" class="border-2 border-dashed border-line hover:border-gold/60 rounded-xl p-7 text-center cursor-pointer bg-matte/60 transition-colors">
+          <input id="file-input" type="file" multiple="" class="hidden" onchange="handleFilesSelected(this.files)">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="upload-cloud" aria-hidden="true" class="lucide lucide-upload-cloud w-9 h-9 text-gold mx-auto mb-2"><path d="M12 13v8"></path><path d="M5 16.75A7 7 0 1 1 15.71 9h1.79a4.5 4.5 0 0 1 1.5 8.742"></path><path d="m9 16 3-3 3 3"></path></svg>
+          <p class="font-display font-semibold text-xs uppercase tracking-[0.12em] text-ivory">Drag &amp; drop files here or click to browse</p>
+          <p class="text-[11px] text-muted mt-1">.blend, .skp, .psd, .dwg, .png, .jpg, .mp4, .pdf, .zip, and any other file type</p>
+        </div>
+
+        <div id="queue-wrap" class="hidden space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-display font-bold uppercase tracking-wider text-gold">Upload Queue (<span id="queue-count">0</span>)</span>
+            <button onclick="clearQueue()" class="text-[11px] text-muted hover:text-red-400">Clear</button>
+          </div>
+          <div id="queue-list" class="space-y-2 max-h-52 overflow-y-auto pr-1"></div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-[10px] font-display uppercase text-muted mb-1">Project Folder</label>
+            <select id="upload-project-sel" class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3 py-2 text-xs text-ivory outline-none"><option value="proj_30x60">30x60 ft Exterior House</option><option value="proj_gate">Blender Gate Architecture</option><option value="proj_villa">45x80 ft Modern Villa</option></select>
+          </div>
+          <div>
+            <label class="block text-[10px] font-display uppercase text-muted mb-1">Version</label>
+            <input id="upload-version-inp" type="text" value="v1" class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3 py-2 text-xs font-mono text-ivory outline-none">
+          </div>
+          <div class="flex items-end pb-1">
+            <label class="flex items-center gap-2 text-xs text-ivory cursor-pointer">
+              <input id="upload-public-cb" type="checkbox" class="vault-checkbox">
+              <span>Mark as Public</span>
+            </label>
+          </div>
+          <div class="sm:col-span-3">
+            <label class="block text-[10px] font-display uppercase text-muted mb-1">Tags (comma separated)</label>
+            <input id="upload-tags-inp" type="text" placeholder="exterior, dusk, 4k, render" class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3 py-2 text-xs text-ivory outline-none">
+          </div>
+        </div>
+      </div>
+      <div class="px-5 py-4 border-t border-line bg-matte/60 flex justify-end gap-2">
+        <button onclick="closeUploadModal()" class="px-4 py-2 rounded-lg border border-line text-xs font-display uppercase text-muted">Cancel</button>
+        <button onclick="commitUploads()" class="px-5 py-2 rounded-lg bg-gold hover:bg-goldHover text-matte font-display font-bold text-xs uppercase tracking-wider">Save to Vault</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CREATE / EDIT PROJECT ==================== -->
+  <div id="project-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+    <div class="bg-panel border border-line rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl anim-fade">
+      <div class="flex items-center justify-between">
+        <h3 id="project-modal-title" class="font-display font-bold text-sm uppercase tracking-[0.14em] text-ivory">New Project Folder</h3>
+        <button onclick="closeModal('project-modal')" class="text-muted hover:text-ivory"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-4 h-4"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+      </div>
+      <div>
+        <label class="block text-[10px] font-mono uppercase text-muted mb-1">Project Name</label>
+        <input id="proj-name-inp" type="text" placeholder="e.g., 30x60 ft Exterior House" class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3.5 py-2.5 text-sm text-ivory outline-none">
+      </div>
+      <label class="flex items-center gap-2 text-xs text-ivory cursor-pointer">
+        <input id="proj-public-cb" type="checkbox" class="vault-checkbox">
+        <span>Visible on Public Portfolio (isPublic)</span>
+      </label>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closeModal('project-modal')" class="px-4 py-2 rounded-lg border border-line text-xs uppercase text-muted">Cancel</button>
+        <button onclick="saveProject()" class="px-4 py-2 rounded-lg bg-gold hover:bg-goldHover text-matte font-display font-bold text-xs uppercase">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ASSET INSPECTOR ==================== -->
+  <div id="inspector-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-6">
+    <div class="bg-panel border border-line rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl anim-fade">
+      <div class="px-5 py-4 border-b border-line flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span id="insp-ext" class="px-2 py-0.5 rounded bg-gold/15 border border-gold/40 text-gold font-mono text-[10px] font-bold uppercase">.EXT</span>
+          <h2 id="insp-title" class="font-display font-bold text-sm uppercase tracking-[0.1em] text-ivory truncate">Asset</h2>
+          <button id="insp-vis-btn" onclick="toggleInspectorPublic()" class="px-2 py-0.5 rounded text-[10px] font-display font-bold uppercase border"></button>
+        </div>
+        <button onclick="closeModal('inspector-modal')" class="text-muted hover:text-ivory"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-5 h-5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto">
+        <div id="insp-preview" class="lg:col-span-7 bg-matte p-4 flex items-center justify-center min-h-[280px] border-b lg:border-b-0 lg:border-r border-line"></div>
+        <div class="lg:col-span-5 p-4 space-y-3">
+          <div class="text-[10px] font-display font-bold uppercase tracking-wider text-gold">Metadata</div>
+          <input id="insp-edit-title" type="text" class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3 py-2 text-xs text-ivory outline-none">
+          <div class="grid grid-cols-2 gap-2">
+            <select id="insp-edit-proj" class="bg-matte border border-line focus:border-gold rounded-lg px-2.5 py-2 text-xs text-ivory outline-none"><option value="proj_30x60">30x60 ft Exterior House</option><option value="proj_gate">Blender Gate Architecture</option><option value="proj_villa">45x80 ft Modern Villa</option></select>
+            <input id="insp-edit-ver" type="text" class="bg-matte border border-line focus:border-gold rounded-lg px-2.5 py-2 text-xs font-mono text-ivory outline-none">
+          </div>
+          <input id="insp-edit-tags" type="text" placeholder="tags..." class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3 py-2 text-xs text-ivory outline-none">
+          <textarea id="insp-edit-notes" rows="2" placeholder="Studio notes..." class="w-full bg-matte border border-line focus:border-gold rounded-lg px-3 py-2 text-xs text-ivory outline-none resize-none"></textarea>
+          <button onclick="saveInspectorMeta()" class="w-full py-2 rounded-lg bg-gold/15 border border-gold/50 hover:bg-gold hover:text-matte text-gold font-display font-bold text-[11px] uppercase tracking-wider transition-colors">Save Metadata</button>
+          <div class="pt-2 border-t border-line text-[10px] font-mono text-muted space-y-1">
+            <div>SHA-256: <span id="insp-hash" class="text-ivory/80 break-all"></span></div>
+            <div>Sub-folder: <span id="insp-subfolder" class="text-gold"></span></div>
+          </div>
+          <div class="flex gap-2 pt-2">
+            <button id="insp-dl-btn" class="flex-1 py-2.5 rounded-lg bg-gold hover:bg-goldHover text-matte font-display font-bold text-xs uppercase tracking-wider">Download</button>
+            <button id="insp-trash-btn" class="px-4 py-2.5 rounded-lg bg-matte border border-red-500/40 text-red-400 hover:bg-red-500/15" title="Move to Trash"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PORTFOLIO PREVIEW & MERN NOTES ==================== -->
+  <div id="portfolio-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-6">
+    <div class="bg-panel border border-gold/40 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl anim-fade">
+      <div class="px-5 py-4 border-b border-line flex items-center justify-between">
+        <div>
+          <h3 class="font-display font-bold text-sm uppercase tracking-[0.14em] text-ivory">Portfolio Preview &amp; GitHub Pages Sync</h3>
+          <p class="text-[11px] text-muted">Live filtered <code class="text-emerald-300">projects.json</code> (excludes private items &amp; .blend / .skp / .psd / .dwg)</p>
+        </div>
+        <button onclick="closeModal('portfolio-modal')" class="text-muted hover:text-ivory"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-5 h-5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+      </div>
+
+      <div class="flex border-b border-line bg-matte px-4 gap-2 pt-2">
+        <button onclick="switchPreviewTab('json')" id="ptab-json" class="px-3.5 py-2 rounded-t-lg text-[11px] font-display font-bold uppercase tracking-wider bg-panel text-gold border-t border-x border-line">projects.json</button>
+        <button onclick="switchPreviewTab('snippet')" id="ptab-snippet" class="px-3.5 py-2 rounded-t-lg text-[11px] font-display font-bold uppercase tracking-wider text-muted hover:text-ivory">Fetch Snippet</button>
+        <button onclick="switchPreviewTab('mern')" id="ptab-mern" class="px-3.5 py-2 rounded-t-lg text-[11px] font-display font-bold uppercase tracking-wider text-muted hover:text-ivory">Production Notes</button>
+      </div>
+
+      <div class="flex-1 overflow-auto bg-matte p-4">
+        <pre id="pcontent-json" class="text-xs font-mono text-emerald-300/90 whitespace-pre-wrap break-all"></pre>
+        <pre id="pcontent-snippet" class="hidden text-xs font-mono text-ivory/90 whitespace-pre-wrap break-all"></pre>
+        <div id="pcontent-mern" class="hidden space-y-3 text-xs text-ivory/90 leading-relaxed">
+          <div class="bg-panel border border-line rounded-xl p-4">
+            <h4 class="font-display font-bold uppercase text-gold mb-1.5">$0 GitHub Pages Workflow</h4>
+            <ol class="list-decimal list-inside space-y-1 text-muted">
+              <li>Host this Vault <code class="text-ivory">index.html</code> on GitHub Pages (or open locally from disk).</li>
+              <li>Click <strong class="text-emerald-300">Export Public projects.json</strong> to generate a filtered catalog with raw CAD/3D source files stripped.</li>
+              <li>Upload <code class="text-ivory">projects.json</code> into your portfolio repository right next to its <code class="text-ivory">index.html</code>.</li>
+              <li>Paste the <strong class="text-gold">Fetch Snippet</strong> once into your portfolio site. Every future JSON replacement updates your site in ~30 seconds.</li>
+            </ol>
+          </div>
+          <div class="bg-panel border border-line rounded-xl p-4">
+            <h4 class="font-display font-bold uppercase text-gold mb-1.5">Future Live Backend / MERN Upgrade Notes</h4>
+            <ul class="list-disc list-inside space-y-1 text-muted">
+              <li>Use MongoDB Atlas (M0 free tier) for metadata and Cloudflare R2 / AWS S3 presigned URLs for multi-GB binary storage.</li>
+              <li>Enforce share-link expiry and passwords server-side with <code class="text-ivory">bcryptjs</code> and MongoDB TTL indexes.</li>
+              <li>Add <code class="text-ivory">helmet</code>, <code class="text-ivory">express-rate-limit</code>, strict <code class="text-ivory">JWT_SECRET</code> validation, and CORS restricted to your GitHub Pages domain.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 border-t border-line flex flex-wrap items-center justify-end gap-2 bg-panel">
+        <button onclick="copyActivePreview()" class="px-3.5 py-2 rounded-lg bg-matte border border-line hover:border-gold text-ivory text-xs font-display font-bold uppercase tracking-wider">Copy Content</button>
+        <button onclick="exportPublicProjectsJson()" class="px-3.5 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-xs font-display font-bold uppercase tracking-wider">Export projects.json</button>
+        <button onclick="downloadGitHubZip()" class="px-4 py-2 rounded-lg bg-gold hover:bg-goldHover text-matte text-xs font-display font-bold uppercase tracking-wider">Download GitHub ZIP</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm"></div>
+
+  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <script>
+    const DB_NAME = 'HanDidVisualsVaultDB_v4';
+    const DB_VERSION = 1;
+    const STORES = { projects: 'projects', assets: 'assets', trash: 'trash' };
+
+    const BLOCKED_SOURCE_EXTS = new Set(['blend', 'skp', 'psd', 'dwg']);
+    const SUBFOLDERS = ['All Sub-folders', 'CAD / 2D Plans', '3D Source', 'Final Renders', 'Deliverables'];
+
+    let db = null;
+    let projects = [];
+    let assets = [];
+    let trash = [];
+    let activeProjectId = 'ALL';
+    let activeSubFolder = 'All Sub-folders';
+    let viewMode = 'grid';
+    let selectedIds = new Set();
+    let uploadQueue = [];
+    let editingProjectId = null;
+    let activeInspectorId = null;
+    let activePreviewTab = 'json';
+
+    // -------------------- INDEXEDDB --------------------
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = e => {
+          const d = e.target.result;
+          Object.values(STORES).forEach(s => {
+            if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: 'id' });
+          });
+        };
+        req.onsuccess = e => resolve(e.target.result);
+        req.onerror = e => reject(e.target.error);
+      });
+    }
+    const idbAll = s => new Promise((res, rej) => { const r = db.transaction(s, 'readonly').objectStore(s).getAll(); r.onsuccess = () => res(r.result || []); r.onerror = () => rej(r.error); });
+    const idbPut = (s, v) => new Promise((res, rej) => { const r = db.transaction(s, 'readwrite').objectStore(s).put(v); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
+    const idbDel = (s, k) => new Promise((res, rej) => { const r = db.transaction(s, 'readwrite').objectStore(s).delete(k); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
+
+    // Procedural architectural SVG preview for starter samples
+    function makeArchSvg(title, subtitle, tone = 'dusk') {
+      const top = tone === 'day' ? '#2c3844' : '#141418';
+      const bot = tone === 'day' ? '#171c22' : '#0a0a0a';
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${top}"/><stop offset="100%" stop-color="${bot}"/></linearGradient></defs>
+        <rect width="960" height="540" fill="url(#g)"/>
+        <g stroke="#c9a96e" stroke-opacity="0.14" stroke-width="1"><path d="M0 135 H960 M0 270 H960 M0 405 H960 M240 0 V540 M480 0 V540 M720 0 V540"/></g>
+        <polygon points="210,380 480,130 750,380" fill="none" stroke="#c9a96e" stroke-width="2.2"/>
+        <rect x="305" y="255" width="350" height="125" fill="#c9a96e" fill-opacity="0.08" stroke="#f5f0e6" stroke-opacity="0.6" stroke-width="1.5"/>
+        <rect x="435" y="305" width="90" height="75" fill="none" stroke="#c9a96e" stroke-width="2"/>
+        <text x="480" y="445" text-anchor="middle" fill="#f5f0e6" font-family="Montserrat, sans-serif" font-size="22" font-weight="700" letter-spacing="4">${title}</text>
+        <text x="480" y="476" text-anchor="middle" fill="#c9a96e" font-family="monospace" font-size="13" letter-spacing="2">${subtitle}</text>
+      </svg>`;
+      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }
+
+    async function seedStarterProjects() {
+      const existing = await idbAll(STORES.projects);
+      if (existing.length > 0) return;
+      const now = new Date().toISOString();
+      const starterProjects = [
+        { id: 'proj_30x60', name: '30x60 ft Exterior House', isPublic: true, createdAt: now },
+        { id: 'proj_gate',  name: 'Blender Gate Architecture', isPublic: true, createdAt: now },
+        { id: 'proj_villa', name: '45x80 ft Modern Villa', isPublic: false, createdAt: now }
+      ];
+      for (const p of starterProjects) await idbPut(STORES.projects, p);
+
+      const starterAssets = [
+        {
+          id: 'ast_1', title: '30x60 Dusk Elevation Final', originalName: '30x60_dusk_final.png',
+          projectId: 'proj_30x60', version: 'Final', size: 18432000, mimeType: 'image/png',
+          tags: ['exterior', 'dusk', '4k'], notes: 'Approved hero render for portfolio.',
+          isPublic: true, sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+          createdAt: now, deletedAt: null, previewUrl: makeArchSvg('30×60 FT HOUSE', 'DUSK FINAL • 4K', 'dusk')
+        },
+        {
+          id: 'ast_2', title: '30x60 Working Floor Plan', originalName: '30x60_working_plan.dwg',
+          projectId: 'proj_30x60', version: 'v2', size: 8421000, mimeType: 'application/acad',
+          tags: ['cad', 'dwg'], notes: 'Internal source CAD file (auto-blocked from public JSON).',
+          isPublic: false, sha256: 'b3a8e0e1f9ab1bfe3a36f231f676f78bb30a519d2b21e6c530c0eee8ebb4a5d0',
+          createdAt: now, deletedAt: null
+        },
+        {
+          id: 'ast_3', title: 'Main Gate Hero Render', originalName: 'gate_hero_render.jpg',
+          projectId: 'proj_gate', version: 'Final', size: 11200000, mimeType: 'image/jpeg',
+          tags: ['gate', 'blender', 'render'], notes: 'Public showcase render.',
+          isPublic: true, sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+          createdAt: now, deletedAt: null, previewUrl: makeArchSvg('GATE ARCHITECTURE', 'HERO RENDER • BLENDER', 'day')
+        },
+        {
+          id: 'ast_4', title: 'Gate Master Scene Source', originalName: 'gate_master_scene.blend',
+          projectId: 'proj_gate', version: 'v3', size: 145752064, mimeType: 'application/x-blender',
+          tags: ['blender', 'source'], notes: 'Private working .blend file.',
+          isPublic: false, sha256: 'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3',
+          createdAt: now, deletedAt: null
+        },
+        {
+          id: 'ast_5', title: '45x80 Villa Client Booklet', originalName: '45x80_villa_presentation.pdf',
+          projectId: 'proj_villa', version: 'v1', size: 24500000, mimeType: 'application/pdf',
+          tags: ['villa', 'pdf', 'deliverable'], notes: 'Internal draft before client approval.',
+          isPublic: false, sha256: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
+          createdAt: now, deletedAt: null
+        }
+      ];
+      for (const a of starterAssets) await idbPut(STORES.assets, a);
+    }
+
+    // -------------------- HELPERS --------------------
+    const getExt = n => (n && n.includes('.') ? n.split('.').pop().toLowerCase() : 'file');
+    function getSubFolder(asset) {
+      const ext = getExt(asset.originalName);
+      if (['dwg', 'dxf', 'dwt', 'stp', 'step', 'igs'].includes(ext)) return 'CAD / 2D Plans';
+      if (['blend', 'blend1', 'skp', 'layout', 'psd', 'psb', 'ai', 'obj', 'fbx', 'glb', 'gltf', 'stl'].includes(ext)) return '3D Source';
+      if (['pdf', 'zip', 'rar', '7z', 'doc', 'docx', 'ppt', 'pptx'].includes(ext)) return 'Deliverables';
+      return 'Final Renders';
+    }
+    function fmtBytes(b) {
+      if (!b) return '0 B';
+      const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+      const i = Math.floor(Math.log(b) / Math.log(1024));
+      return (b / Math.pow(1024, i)).toFixed(i ? 2 : 0) + ' ' + u[i];
+    }
+    const getProject = id => projects.find(p => p.id === id);
+    const getProjectName = id => id === 'ALL' ? 'All Projects' : id === 'TRASH' ? 'Trash' : (getProject(id)?.name || 'Unassigned');
+
+    function showToast(msg, type = 'success') {
+      const box = document.getElementById('toast-container');
+      const el = document.createElement('div');
+      const tone = type === 'error'
+        ? 'border-red-500/60 text-red-200'
+        : type === 'warn'
+        ? 'border-amber-400/60 text-amber-200'
+        : 'border-gold/60 text-ivory';
+      el.className = `px-4 py-3 rounded-xl bg-panel border ${tone} shadow-2xl text-xs font-mono leading-relaxed anim-fade`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3600);
+    }
+
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (el) { el.classList.remove('hidden'); el.classList.add('flex'); }
+    }
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (el) { el.classList.add('hidden'); el.classList.remove('flex'); }
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function copyText(text, label = 'Copied to clipboard') {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(label);
+      } catch {
+        showToast('Copy failed', 'error');
+      }
+      ta.remove();
+    }
+
+    // -------------------- SHA-256 --------------------
+    async function computeSHA256(file) {
+      if (file.size <= 120 * 1024 * 1024) {
+        const buf = await file.arrayBuffer();
+        const hash = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+      const head = await file.slice(0, 2 * 1024 * 1024).arrayBuffer();
+      const tail = await file.slice(Math.max(0, file.size - 2 * 1024 * 1024), file.size).arrayBuffer();
+      const sizeBytes = new TextEncoder().encode(String(file.size));
+      const merged = new Uint8Array(head.byteLength + tail.byteLength + sizeBytes.byteLength);
+      merged.set(new Uint8Array(head), 0);
+      merged.set(new Uint8Array(tail), head.byteLength);
+      merged.set(sizeBytes, head.byteLength + tail.byteLength);
+      const hash = await crypto.subtle.digest('SHA-256', merged);
+      return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    // -------------------- PUBLIC CATALOG BUILDER --------------------
+    function buildPublicCatalog() {
+      const publicProjects = projects.filter(p => p.isPublic === true);
+      const publicProjectIds = new Set(publicProjects.map(p => p.id));
+      let excludedCount = 0;
+      const approvedAssets = [];
+
+      for (const a of assets) {
+        const ext = getExt(a.originalName);
+        const isBlocked = BLOCKED_SOURCE_EXTS.has(ext);
+        const eligible = !a.deletedAt && publicProjectIds.has(a.projectId) && a.isPublic === true && !isBlocked;
+        if (eligible) {
+          approvedAssets.push({
+            id: a.id,
+            title: a.title,
+            originalName: a.originalName,
+            subFolder: getSubFolder(a),
+            projectId: a.projectId,
+            version: a.version || 'v1',
+            size: a.size || 0,
+            mimeType: a.mimeType || 'application/octet-stream',
+            tags: a.tags || [],
+            notes: a.notes || '',
+            isPublic: true,
+            previewUrl: a.previewUrl || null,
+            createdAt: a.createdAt
+          });
+        } else {
+          excludedCount++;
+        }
+      }
+
+      const payload = {
+        schemaVersion: '4.0.0',
+        exportedAt: new Date().toISOString(),
+        source: 'HAN DĪD Visuals — Project Asset Database & Vault',
+        projects: publicProjects.map(p => ({ id: p.id, name: p.name, isPublic: true, createdAt: p.createdAt })),
+        assets: approvedAssets
+      };
+
+      return { payload, exportedProjects: publicProjects.length, exportedAssets: approvedAssets.length, excludedCount };
+    }
+
+    function exportPublicProjectsJson() {
+      const { payload, exportedProjects, exportedAssets, excludedCount } = buildPublicCatalog();
+      downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), 'projects.json');
+      showToast(`Exported ${exportedProjects} public project(s) & ${exportedAssets} approved asset(s) to projects.json. Excluded ${excludedCount} private/source file(s) (.blend, .skp, .psd, .dwg).`);
+    }
+
+    function getPortfolioSnippetHtml() {
+      return `<!-- Paste this inside your GitHub Pages portfolio index.html -->
+<div id="portfolio-gallery" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px;"></div>
+
+<script>
+async function loadPortfolioFromVault() {
+  const container = document.getElementById('portfolio-gallery');
+  if (!container) return;
+  try {
+    const res = await fetch('./projects.json?v=' + Date.now());
+    if (!res.ok) throw new Error('Could not load projects.json');
+    const data = await res.json();
+    const projects = (data.projects || []).filter(p => p.isPublic === true);
+    const assets = (data.assets || []).filter(a => a.isPublic === true);
+
+    if (projects.length === 0) {
+      container.innerHTML = '<p>No public projects published yet.</p>';
+      return;
+    }
+
+    container.innerHTML = projects.map(project => {
+      const pAssets = assets.filter(a => a.projectId === project.id);
+      const cover = pAssets.find(a => a.previewUrl)?.previewUrl || '';
+      return \`
+        <article style="background:#141414;border:1px solid #262626;border-radius:14px;overflow:hidden;color:#f5f0e6;font-family:Inter,sans-serif;">
+          \${cover ? \`<img src="\${cover}" alt="\${project.name}" style="width:100%;height:190px;object-fit:cover;" />\` : ''}
+          <div style="padding:16px;">
+            <h3 style="margin:0 0 6px;font-size:16px;color:#c9a96e;">\${project.name}</h3>
+            <p style="margin:0;font-size:12px;color:#8f8a80;">\${pAssets.length} approved asset(s)</p>
+          </div>
+        </article>
+      \`;
+    }).join('');
+  } catch (err) {
+    console.error(err);
+    container.innerHTML = '<p>Unable to load portfolio projects right now.</p>';
+  }
+}
+loadPortfolioFromVault();
+<\/script>`;
+    }
+
+    async function downloadGitHubZip() {
+      if (typeof JSZip === 'undefined') {
+        return showToast('JSZip library not loaded. Check your internet connection.', 'error');
+      }
+      const { payload, exportedProjects, exportedAssets, excludedCount } = buildPublicCatalog();
+      const zip = new JSZip();
+      const fullHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const snippet = getPortfolioSnippetHtml();
+      const readme = `# HAN DĪD Visuals — GitHub Pages Vault Bundle
+
+## 3-Step Publishing Instructions
+
+1. **Publish the Vault (Private Control Center)**
+   - Create a new GitHub repository (e.g., \`handid-vault\`).
+   - Upload \`index.html\` from this ZIP into the root and enable **Settings → Pages → Deploy from branch (main / root)**.
+   - Bookmark your live Vault URL to manage projects in your browser's IndexedDB.
+
+2. **Upload Public Catalog to Your Portfolio Repo**
+   - Upload \`projects.json\` from this ZIP into the root of your public portfolio repository (next to its \`index.html\`).
+   - Raw source files (\`.blend\`, \`.skp\`, \`.psd\`, \`.dwg\`) are automatically excluded.
+
+3. **Connect Your Portfolio Website**
+   - Paste the contents of \`portfolio-loader-snippet.html\` into your portfolio's \`index.html\`.
+   - Every time you add new public projects in the Vault, click **Export Public projects.json** and replace \`projects.json\` in your portfolio repo.
+`;
+
+      zip.file('index.html', fullHtml);
+      zip.file('projects.json', JSON.stringify(payload, null, 2));
+      zip.file('portfolio-loader-snippet.html', snippet);
+      zip.file('README.md', readme);
+
+      const blob = await zip.generateAsync({ type: 'blob' });
+      downloadBlob(blob, 'HANDIDVisuals-Vault-GitHubPages.zip');
+      showToast(`Downloaded GitHub ZIP (${exportedProjects} public project(s), ${exportedAssets} approved asset(s), ${excludedCount} excluded).`);
+    }
+
+    // -------------------- FULL BACKUP / RESTORE --------------------
+    function exportFullBackup() {
+      const backup = {
+        schema: DB_NAME,
+        exportedAt: new Date().toISOString(),
+        projects,
+        assets: assets.map(({ blob, ...rest }) => rest),
+        trash: trash.map(({ blob, ...rest }) => rest)
+      };
+      downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), 'HANDIDVisuals_FullBackup.json');
+      showToast('Full vault backup exported.');
+    }
+
+    async function importFullBackup(file) {
+      if (!file) return;
+      try {
+        const data = JSON.parse(await file.text());
+        for (const p of (data.projects || [])) await idbPut(STORES.projects, p);
+        for (const a of (data.assets || [])) await idbPut(STORES.assets, a);
+        for (const t of (data.trash || [])) await idbPut(STORES.trash, t);
+        await reloadAll();
+        showToast('Backup restored successfully.');
+      } catch {
+        showToast('Invalid JSON backup file.', 'error');
+      }
+      document.getElementById('import-json-input').value = '';
+    }
+
+    // -------------------- RENDERING --------------------
+    async function reloadAll() {
+      projects = await idbAll(STORES.projects);
+      assets = await idbAll(STORES.assets);
+      trash = await idbAll(STORES.trash);
+      renderSidebar();
+      renderSubFolders();
+      renderAssets();
+      updateStats();
+    }
+
+    function updateStats() {
+      const totalBytes = assets.reduce((s, a) => s + (a.size || 0), 0);
+      const { exportedAssets } = buildPublicCatalog();
+      document.getElementById('stat-assets').textContent = assets.length;
+      document.getElementById('stat-size').textContent = fmtBytes(totalBytes);
+      document.getElementById('stat-public').textContent = exportedAssets;
+      document.getElementById('trash-count').textContent = trash.length;
+    }
+
+    function renderSidebar() {
+      const list = document.getElementById('project-list');
+      let html = `
+        <button onclick="selectProject('ALL')" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs border transition-all ${
+          activeProjectId === 'ALL' ? 'bg-gold/15 border-gold/50 text-gold font-semibold' : 'bg-matte/50 border-transparent text-ivory/85 hover:border-line'
+        }">
+          <span class="flex items-center gap-2"><i data-lucide="layers" class="w-4 h-4"></i><span class="font-display uppercase tracking-wider">All Projects</span></span>
+          <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line">${assets.length}</span>
+        </button>`;
+
+      for (const p of projects) {
+        const count = assets.filter(a => a.projectId === p.id).length;
+        const active = activeProjectId === p.id;
+        html += `
+          <div class="flex items-center gap-1 rounded-xl border transition-all ${active ? 'bg-gold/15 border-gold/50' : 'bg-matte/40 border-transparent hover:border-line'}">
+            <button onclick="selectProject('${p.id}')" class="flex-1 flex items-center justify-between px-2.5 py-2 text-xs min-w-0 ${active ? 'text-gold font-semibold' : 'text-ivory/85'}">
+              <span class="flex items-center gap-2 min-w-0"><i data-lucide="folder" class="w-4 h-4 shrink-0"></i><span class="truncate">${p.name}</span></span>
+              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-panel border border-line ml-1 shrink-0">${count}</span>
+            </button>
+            <button onclick="toggleProjectPublic('${p.id}')" class="p-1.5 ${p.isPublic ? 'text-emerald-400' : 'text-muted hover:text-ivory'}" title="${p.isPublic ? 'Public on Portfolio' : 'Private Vault'}">
+              <i data-lucide="${p.isPublic ? 'globe' : 'eye-off'}" class="w-3.5 h-3.5"></i>
+            </button>
+            <button onclick="openProjectModal('${p.id}')" class="p-1.5 text-muted hover:text-gold" title="Edit Project">
+              <i data-lucide="pencil" class="w-3 h-3"></i>
+            </button>
+            <button onclick="deleteProject('${p.id}')" class="p-1.5 text-muted hover:text-red-400" title="Delete Project">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>`;
+      }
+      list.innerHTML = html;
+
+      const trashBtn = document.getElementById('btn-trash-nav');
+      trashBtn.className = activeProjectId === 'TRASH'
+        ? 'w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs border bg-red-500/20 border-red-500/60 text-red-200 font-semibold'
+        : 'w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs border bg-matte/70 border-transparent text-red-300/90 hover:border-red-500/40';
+
+      const opts = projects.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+      ['upload-project-sel', 'insp-edit-proj'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = opts;
+      });
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function selectProject(id) {
+      activeProjectId = id;
+      selectedIds.clear();
+      document.getElementById('trash-banner').classList.toggle('hidden', id !== 'TRASH');
+      document.getElementById('bulk-delete-btn').textContent = id === 'TRASH' ? 'Delete Permanently' : 'Move to Trash';
+      renderSidebar();
+      renderSubFolders();
+      renderAssets();
+    }
+
+    function renderSubFolders() {
+      const scoped = getScopedAssets();
+      document.getElementById('subfolder-bar').innerHTML = SUBFOLDERS.map(sf => {
+        const count = sf === 'All Sub-folders' ? scoped.length : scoped.filter(a => getSubFolder(a) === sf).length;
+        const active = activeSubFolder === sf;
+        return `<button onclick="activeSubFolder='${sf}';renderSubFolders();renderAssets()" class="px-2.5 py-1.5 rounded-lg text-[10px] font-display font-semibold uppercase tracking-wider border transition-colors ${
+          active ? 'bg-gold/15 border-gold text-gold' : 'bg-matte border-line text-muted hover:text-ivory'
+        }">${sf} <span class="font-mono opacity-75 ml-1">${count}</span></button>`;
+      }).join('');
+    }
+
+    function getScopedAssets() {
+      if (activeProjectId === 'TRASH') return trash;
+      if (activeProjectId === 'ALL') return assets;
+      return assets.filter(a => a.projectId === activeProjectId);
+    }
+
+    function getFilteredAssets() {
+      const q = document.getElementById('search-input').value.trim().toLowerCase();
+      const vis = document.getElementById('status-filter').value;
+      return getScopedAssets().filter(a => {
+        if (activeSubFolder !== 'All Sub-folders' && getSubFolder(a) !== activeSubFolder) return false;
+        if (vis === 'PUBLIC' && !a.isPublic) return false;
+        if (vis === 'PRIVATE' && a.isPublic) return false;
+        if (!q) return true;
+        return [a.title, a.originalName, getSubFolder(a), a.version, a.sha256 || '', getProjectName(a.projectId), ...(a.tags || [])].join(' ').toLowerCase().includes(q);
+      }).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    }
+
+    function setViewMode(mode) {
+      viewMode = mode;
+      document.getElementById('view-grid-btn').className = mode === 'grid' ? 'px-2.5 py-1.5 rounded-lg text-[10px] font-display font-bold uppercase tracking-wider bg-gold text-matte' : 'px-2.5 py-1.5 rounded-lg text-[10px] font-display font-bold uppercase tracking-wider text-muted hover:text-ivory';
+      document.getElementById('view-table-btn').className = mode === 'table' ? 'px-2.5 py-1.5 rounded-lg text-[10px] font-display font-bold uppercase tracking-wider bg-gold text-matte' : 'px-2.5 py-1.5 rounded-lg text-[10px] font-display font-bold uppercase tracking-wider text-muted hover:text-ivory';
+      renderAssets();
+    }
+
+    function renderAssets() {
+      const list = getFilteredAssets();
+      const grid = document.getElementById('assets-grid');
+      const wrap = document.getElementById('assets-table-wrap');
+      const tbody = document.getElementById('assets-table-body');
+      const empty = document.getElementById('empty-state');
+
+      document.getElementById('select-all-cb').checked = list.length > 0 && list.every(a => selectedIds.has(a.id));
+      const bar = document.getElementById('bulk-bar');
+      document.getElementById('bulk-count').textContent = selectedIds.size;
+      bar.classList.toggle('hidden', selectedIds.size === 0);
+      bar.classList.toggle('flex', selectedIds.size > 0);
+
+      if (list.length === 0) {
+        grid.classList.add('hidden');
+        wrap.classList.add('hidden');
+        empty.classList.remove('hidden');
+        document.getElementById('empty-title').textContent = activeProjectId === 'TRASH' ? 'Trash is Empty' : 'No Assets Found';
+        return;
+      }
+      empty.classList.add('hidden');
+
+      if (viewMode === 'grid') {
+        grid.classList.remove('hidden');
+        wrap.classList.add('hidden');
+        grid.innerHTML = list.map(a => {
+          const ext = getExt(a.originalName);
+          const sf = getSubFolder(a);
+          const blocked = BLOCKED_SOURCE_EXTS.has(ext);
+          const checked = selectedIds.has(a.id);
+          const imgSrc = a.previewUrl || (a.blob && (a.mimeType || '').startsWith('image/') ? URL.createObjectURL(a.blob) : '');
+
+          return `
+            <article class="bg-panel border ${checked ? 'border-gold' : 'border-line'} rounded-2xl overflow-hidden card-lift flex flex-col relative">
+              <div class="absolute top-2.5 left-2.5 z-20" onclick="event.stopPropagation()">
+                <input type="checkbox" class="vault-checkbox" ${checked ? 'checked' : ''} onchange="toggleSelect('${a.id}', this.checked)" />
+              </div>
+              <div class="absolute top-2.5 right-2.5 z-20" onclick="event.stopPropagation();toggleAssetPublic('${a.id}')">
+                <button class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border ${
+                  blocked ? 'bg-matte/90 border-amber-500/40 text-amber-300' : a.isPublic ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300' : 'bg-matte/90 border-line text-muted'
+                }">${blocked ? 'Source Only' : a.isPublic ? 'Public' : 'Private'}</button>
+              </div>
+              <div onclick="${activeProjectId === 'TRASH' ? '' : `openInspector('${a.id}')`}" class="${activeProjectId === 'TRASH' ? '' : 'cursor-pointer'} flex-1 flex flex-col">
+                <div class="relative h-36 bg-matte border-b border-line overflow-hidden">
+                  ${imgSrc
+                    ? `<img src="${imgSrc}" alt="${a.title}" class="w-full h-full object-cover" />`
+                    : `<div class="w-full h-full flex flex-col items-center justify-center gap-1.5">
+                         <div class="w-11 h-11 rounded-xl bg-panel border border-gold/35 flex items-center justify-center text-gold"><i data-lucide="file" class="w-5 h-5"></i></div>
+                         <span class="font-mono text-[10px] uppercase text-gold">.${ext}</span>
+                       </div>`}
+                  <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">${a.version || 'v1'}</span>
+                  <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-matte/85 border border-line text-[9px] font-mono text-ivory/80">${fmtBytes(a.size)}</span>
+                </div>
+                <div class="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 class="font-display font-semibold text-xs uppercase text-ivory truncate">${a.title}</h3>
+                    <p class="font-mono text-[10px] text-muted truncate mt-0.5">${a.originalName}</p>
+                  </div>
+                  ${activeProjectId === 'TRASH' ? `
+                    <div class="flex gap-1.5 pt-2 border-t border-line">
+                      <button onclick="restoreItem('${a.id}')" class="flex-1 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-display font-bold uppercase">Restore</button>
+                      <button onclick="deleteForever('${a.id}')" class="flex-1 py-1.5 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-[10px] font-display font-bold uppercase">Delete</button>
+                    </div>
+                  ` : `
+                    <div class="flex items-center justify-between pt-2 border-t border-line/70 text-[10px] font-mono">
+                      <span class="text-gold truncate">${getProjectName(a.projectId)}</span>
+                      <span class="text-muted">${sf}</span>
+                    </div>
+                  `}
+                </div>
+              </div>
+            </article>`;
+        }).join('');
+      } else {
+        grid.classList.add('hidden');
+        wrap.classList.remove('hidden');
+        tbody.innerHTML = list.map(a => {
+          const checked = selectedIds.has(a.id);
+          return `
+            <tr class="hover:bg-matte/60">
+              <td class="py-2.5 px-3"><input type="checkbox" class="vault-checkbox" ${checked ? 'checked' : ''} onchange="toggleSelect('${a.id}', this.checked)" /></td>
+              <td class="py-2.5 px-3 cursor-pointer" onclick="openInspector('${a.id}')"><div class="text-ivory font-medium">${a.title}</div><div class="text-[10px] text-muted">${a.originalName}</div></td>
+              <td class="py-2.5 px-3 text-muted">${getSubFolder(a)}</td>
+              <td class="py-2.5 px-3 text-gold">${getProjectName(a.projectId)}</td>
+              <td class="py-2.5 px-3">
+                <button onclick="toggleAssetPublic('${a.id}')" class="px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase border ${a.isPublic ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300' : 'bg-matte border-line text-muted'}">${a.isPublic ? 'Public' : 'Private'}</button>
+              </td>
+              <td class="py-2.5 px-3 text-ivory/80">${fmtBytes(a.size)}</td>
+              <td class="py-2.5 px-3 text-right">
+                ${activeProjectId === 'TRASH'
+                  ? `<button onclick="restoreItem('${a.id}')" class="px-2 py-1 rounded bg-emerald-500/15 text-emerald-300 mr-1">Restore</button><button onclick="deleteForever('${a.id}')" class="px-2 py-1 rounded bg-red-500/15 text-red-300">Delete</button>`
+                  : `<button onclick="openInspector('${a.id}')" class="px-2 py-1 rounded bg-matte border border-line text-gold mr-1">View</button><button onclick="moveToTrash('${a.id}')" class="px-2 py-1 rounded bg-matte border border-line text-red-400">Trash</button>`}
+              </td>
+            </tr>`;
+        }).join('');
+      }
+      if (window.lucide) lucide.createIcons();
+    }
+
+    // -------------------- PROJECT CRUD --------------------
+    function openProjectModal(id = null) {
+      editingProjectId = id;
+      const p = id ? getProject(id) : null;
+      document.getElementById('project-modal-title').textContent = p ? 'Edit Project Folder' : 'New Project Folder';
+      document.getElementById('proj-name-inp').value = p ? p.name : '';
+      document.getElementById('proj-public-cb').checked = p ? !!p.isPublic : false;
+      openModal('project-modal');
+    }
+
+    async function saveProject() {
+      const name = document.getElementById('proj-name-inp').value.trim();
+      if (!name) return showToast('Enter a project name.', 'error');
+      const isPublic = document.getElementById('proj-public-cb').checked;
+      if (editingProjectId) {
+        const p = getProject(editingProjectId);
+        if (p) { p.name = name; p.isPublic = isPublic; await idbPut(STORES.projects, p); }
+        showToast(`Updated "${name}"`);
+      } else {
+        await idbPut(STORES.projects, { id: 'proj_' + Date.now(), name, isPublic, createdAt: new Date().toISOString() });
+        showToast(`Created "${name}"`);
+      }
+      closeModal('project-modal');
+      await reloadAll();
+    }
+
+    async function toggleProjectPublic(id) {
+      const p = getProject(id);
+      if (!p) return;
+      p.isPublic = !p.isPublic;
+      await idbPut(STORES.projects, p);
+      await reloadAll();
+      showToast(`"${p.name}" is now ${p.isPublic ? 'Public' : 'Private'}.`);
+    }
+
+    async function deleteProject(id) {
+      const p = getProject(id);
+      if (!p) return;
+      const related = assets.filter(a => a.projectId === id);
+      for (const a of related) {
+        a.deletedAt = new Date().toISOString();
+        await idbPut(STORES.trash, a);
+        await idbDel(STORES.assets, a.id);
+      }
+      await idbDel(STORES.projects, id);
+      if (activeProjectId === id) activeProjectId = 'ALL';
+      await reloadAll();
+      showToast(`Deleted "${p.name}" (${related.length} asset(s) moved to Trash).`);
+    }
+
+    // -------------------- ASSET ACTIONS & TRASH --------------------
+    async function toggleAssetPublic(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      a.isPublic = !a.isPublic;
+      await idbPut(STORES.assets, a);
+      await reloadAll();
+      showToast(`"${a.title}" marked ${a.isPublic ? 'Public' : 'Private'}.`);
+    }
+
+    async function moveToTrash(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      a.deletedAt = new Date().toISOString();
+      await idbPut(STORES.trash, a);
+      await idbDel(STORES.assets, id);
+      selectedIds.delete(id);
+      await reloadAll();
+      showToast('Moved to Trash.');
+    }
+
+    async function restoreItem(id) {
+      const a = trash.find(x => x.id === id);
+      if (!a) return;
+      a.deletedAt = null;
+      await idbPut(STORES.assets, a);
+      await idbDel(STORES.trash, id);
+      await reloadAll();
+      showToast('Restored from Trash.');
+    }
+
+    async function deleteForever(id) {
+      await idbDel(STORES.trash, id);
+      selectedIds.delete(id);
+      await reloadAll();
+      showToast('Permanently deleted.');
+    }
+
+    async function emptyTrash() {
+      for (const t of trash) await idbDel(STORES.trash, t.id);
+      selectedIds.clear();
+      await reloadAll();
+      showToast('Trash emptied.');
+    }
+
+    // -------------------- BULK SELECT --------------------
+    function toggleSelect(id, checked) { checked ? selectedIds.add(id) : selectedIds.delete(id); renderAssets(); }
+    function toggleSelectAll(checked) { getFilteredAssets().forEach(a => checked ? selectedIds.add(a.id) : selectedIds.delete(a.id)); renderAssets(); }
+    function clearSelection() { selectedIds.clear(); renderAssets(); }
+
+    async function bulkSetVisibility(val) {
+      for (const id of selectedIds) {
+        const a = assets.find(x => x.id === id);
+        if (a) { a.isPublic = val; await idbPut(STORES.assets, a); }
+      }
+      clearSelection();
+      await reloadAll();
+      showToast(`Updated visibility to ${val ? 'Public' : 'Private'}.`);
+    }
+
+    async function bulkTrashOrDelete() {
+      const ids = Array.from(selectedIds);
+      if (activeProjectId === 'TRASH') {
+        for (const id of ids) await idbDel(STORES.trash, id);
+        showToast(`Permanently deleted ${ids.length} item(s).`);
+      } else {
+        for (const id of ids) {
+          const a = assets.find(x => x.id === id);
+          if (a) { a.deletedAt = new Date().toISOString(); await idbPut(STORES.trash, a); await idbDel(STORES.assets, id); }
+        }
+        showToast(`Moved ${ids.length} item(s) to Trash.`);
+      }
+      selectedIds.clear();
+      await reloadAll();
+    }
+
+    async function bulkDownloadZip() {
+      if (typeof JSZip === 'undefined') return showToast('JSZip unavailable.', 'error');
+      const src = activeProjectId === 'TRASH' ? trash : assets;
+      const items = src.filter(a => selectedIds.has(a.id));
+      const zip = new JSZip();
+      for (const a of items) {
+        if (a.blob) zip.file(a.originalName, a.blob);
+        else { const { blob, ...meta } = a; zip.file(`${a.originalName}.json`, JSON.stringify(meta, null, 2)); }
+      }
+      downloadBlob(await zip.generateAsync({ type: 'blob' }), `HANDID_Selected_${items.length}.zip`);
+      showToast(`Downloaded ZIP with ${items.length} item(s).`);
+    }
+
+    // -------------------- UPLOAD --------------------
+    function openUploadModal() {
+      renderSidebar();
+      openModal('upload-modal');
+    }
+    function closeUploadModal() {
+      closeModal('upload-modal');
+      clearQueue();
+    }
+    function clearQueue() {
+      uploadQueue = [];
+      document.getElementById('file-input').value = '';
+      renderQueue();
+    }
+
+    async function handleFilesSelected(files) {
+      if (!files || !files.length) return;
+      for (const file of files) {
+        const entry = { file, sha256: 'hashing...', isDup: false, skip: false };
+        uploadQueue.push(entry);
+        renderQueue();
+        entry.sha256 = await computeSHA256(file);
+        entry.isDup = assets.some(a => a.sha256 === entry.sha256);
+        renderQueue();
+      }
+    }
+
+    function renderQueue() {
+      document.getElementById('queue-count').textContent = uploadQueue.length;
+      document.getElementById('queue-wrap').classList.toggle('hidden', uploadQueue.length === 0);
+      document.getElementById('queue-list').innerHTML = uploadQueue.map((e, i) => `
+        <div class="bg-matte border ${e.isDup && !e.skip ? 'border-amber-400/60' : 'border-line'} rounded-lg px-3 py-2 text-xs ${e.skip ? 'opacity-45' : ''}">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-mono text-ivory truncate">${e.file.name}</span>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="font-mono text-[10px] text-muted">${fmtBytes(e.file.size)}</span>
+              <button onclick="uploadQueue.splice(${i},1);renderQueue()" class="text-muted hover:text-red-400">✕</button>
+            </div>
+          </div>
+          ${e.isDup ? `
+            <div class="mt-1.5 flex items-center justify-between bg-amber-500/10 border border-amber-400/35 rounded px-2 py-1 text-[10px]">
+              <span class="text-amber-300">Duplicate SHA-256 detected</span>
+              <div class="flex gap-1.5">
+                <button onclick="uploadQueue[${i}].skip=true;renderQueue()" class="px-2 py-0.5 rounded bg-matte text-amber-200 border border-amber-400/40">Skip</button>
+                <button onclick="uploadQueue[${i}].isDup=false;renderQueue()" class="px-2 py-0.5 rounded bg-amber-400 text-matte font-bold">Keep</button>
+              </div>
+            </div>` : ''}
+        </div>`).join('');
+    }
+
+    async function commitUploads() {
+      const valid = uploadQueue.filter(e => !e.skip);
+      if (valid.length === 0) return showToast('No files queued.', 'warn');
+      const projectId = document.getElementById('upload-project-sel').value || (projects[0]?.id || 'proj_30x60');
+      const version = document.getElementById('upload-version-inp').value.trim() || 'v1';
+      const isPublic = document.getElementById('upload-public-cb').checked;
+      const tags = document.getElementById('upload-tags-inp').value.split(',').map(t => t.trim()).filter(Boolean);
+
+      for (let i = 0; i < valid.length; i++) {
+        const { file, sha256 } = valid[i];
+        await idbPut(STORES.assets, {
+          id: 'ast_' + Date.now() + '_' + i,
+          title: file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' '),
+          originalName: file.name,
+          projectId, version, tags, notes: '',
+          size: file.size, mimeType: file.type || 'application/octet-stream',
+          isPublic, sha256,
+          createdAt: new Date().toISOString(), deletedAt: null, blob: file
+        });
+      }
+      closeUploadModal();
+      await reloadAll();
+      showToast(`Saved ${valid.length} file(s) to IndexedDB Vault.`);
+    }
+
+    const dz = document.getElementById('dropzone');
+    ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drop-active'); }));
+    ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drop-active'); }));
+    dz.addEventListener('drop', e => handleFilesSelected(e.dataTransfer.files));
+
+    // -------------------- INSPECTOR --------------------
+    function openInspector(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      activeInspectorId = id;
+      const ext = getExt(a.originalName);
+      document.getElementById('insp-ext').textContent = '.' + ext.toUpperCase();
+      document.getElementById('insp-title').textContent = a.title;
+      const vb = document.getElementById('insp-vis-btn');
+      vb.textContent = a.isPublic ? 'Public' : 'Private';
+      vb.className = `px-2 py-0.5 rounded text-[10px] font-display font-bold uppercase border ${a.isPublic ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300' : 'bg-matte border-line text-muted'}`;
+
+      document.getElementById('insp-edit-title').value = a.title;
+      document.getElementById('insp-edit-proj').value = a.projectId;
+      document.getElementById('insp-edit-ver').value = a.version || 'v1';
+      document.getElementById('insp-edit-tags').value = (a.tags || []).join(', ');
+      document.getElementById('insp-edit-notes').value = a.notes || '';
+      document.getElementById('insp-hash').textContent = a.sha256 || 'n/a';
+      document.getElementById('insp-subfolder').textContent = getSubFolder(a);
+
+      const prev = document.getElementById('insp-preview');
+      if (a.previewUrl || (a.blob && (a.mimeType || '').startsWith('image/'))) {
+        prev.innerHTML = `<img src="${a.previewUrl || URL.createObjectURL(a.blob)}" class="max-h-[400px] rounded-xl border border-line object-contain" />`;
+      } else if (a.blob && (a.mimeType || '').startsWith('video/')) {
+        prev.innerHTML = `<video src="${URL.createObjectURL(a.blob)}" controls class="max-h-[400px] w-full rounded-xl border border-line bg-black"></video>`;
+      } else if (a.blob && ext === 'pdf') {
+        prev.innerHTML = `<iframe src="${URL.createObjectURL(a.blob)}" class="w-full h-[400px] rounded-xl border border-line bg-white"></iframe>`;
+      } else {
+        prev.innerHTML = `<div class="text-center p-8"><div class="font-display font-bold text-sm text-ivory">${a.originalName}</div><div class="font-mono text-xs text-muted mt-1">${getSubFolder(a)} &bull; ${fmtBytes(a.size)}</div></div>`;
+      }
+
+      document.getElementById('insp-dl-btn').onclick = () => a.blob ? downloadBlob(a.blob, a.originalName) : showToast('Sample record — upload a file to download binary.', 'warn');
+      document.getElementById('insp-trash-btn').onclick = async () => { await moveToTrash(a.id); closeModal('inspector-modal'); };
+      openModal('inspector-modal');
+    }
+
+    async function toggleInspectorPublic() {
+      if (!activeInspectorId) return;
+      await toggleAssetPublic(activeInspectorId);
+      openInspector(activeInspectorId);
+    }
+
+    async function saveInspectorMeta() {
+      const a = assets.find(x => x.id === activeInspectorId);
+      if (!a) return;
+      a.title = document.getElementById('insp-edit-title').value.trim() || a.originalName;
+      a.projectId = document.getElementById('insp-edit-proj').value;
+      a.version = document.getElementById('insp-edit-ver').value.trim() || 'v1';
+      a.tags = document.getElementById('insp-edit-tags').value.split(',').map(t => t.trim()).filter(Boolean);
+      a.notes = document.getElementById('insp-edit-notes').value.trim();
+      await idbPut(STORES.assets, a);
+      await reloadAll();
+      openInspector(a.id);
+      showToast('Metadata saved.');
+    }
+
+    // -------------------- PORTFOLIO PREVIEW MODAL --------------------
+    function openPortfolioModal() {
+      const { payload } = buildPublicCatalog();
+      document.getElementById('pcontent-json').textContent = JSON.stringify(payload, null, 2);
+      document.getElementById('pcontent-snippet').textContent = getPortfolioSnippetHtml();
+      switchPreviewTab('json');
+      openModal('portfolio-modal');
+    }
+
+    function switchPreviewTab(tab) {
+      activePreviewTab = tab;
+      ['json', 'snippet', 'mern'].forEach(t => {
+        document.getElementById(`pcontent-${t}`).classList.toggle('hidden', t !== tab);
+        const btn = document.getElementById(`ptab-${t}`);
+        btn.className = t === tab
+          ? 'px-3.5 py-2 rounded-t-lg text-[11px] font-display font-bold uppercase tracking-wider bg-panel text-gold border-t border-x border-line'
+          : 'px-3.5 py-2 rounded-t-lg text-[11px] font-display font-bold uppercase tracking-wider text-muted hover:text-ivory';
+      });
+    }
+
+    function copyActivePreview() {
+      const text = activePreviewTab === 'snippet'
+        ? getPortfolioSnippetHtml()
+        : JSON.stringify(buildPublicCatalog().payload, null, 2);
+      copyText(text, activePreviewTab === 'snippet' ? 'Fetch snippet copied.' : 'projects.json copied.');
+    }
+
+    // -------------------- BOOT --------------------
+    window.addEventListener('DOMContentLoaded', async () => {
+      db = await openDB();
+      await seedStarterProjects();
+      await reloadAll();
+      if (window.lucide) lucide.createIcons();
+    });
+  </script>
+
+</body></html>
